@@ -1,7 +1,7 @@
 //! Offline SideKey action packs. The wire format contains only closed enums
 //! and five optional mouse commands. No executable path, user-supplied label,
 //! shortcut text, keycode, Smart Action, script or binary is accepted.
-use crate::model::{Binding, Config, Profile, CUSTOM};
+use crate::model::{Binding, Config, Profile, CUSTOM, OPEN_CHATGPT, OPEN_CODEX};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,6 +31,7 @@ enum Version {
 #[serde(rename_all = "kebab-case")]
 enum App {
     General,
+    ChatDesktop,
     Chrome,
     Edge,
     Teams,
@@ -40,10 +41,28 @@ enum App {
     VsCode,
 }
 
+fn detected_chat() -> Option<String> {
+    if cfg!(test) {
+        None
+    } else {
+        crate::assistants::desktop_exe()
+    }
+}
+
+fn legacy_gui(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Codex.exe"))
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|folder| folder.eq_ignore_ascii_case("app"))
+}
+
 impl App {
     fn label(self) -> &'static str {
         match self {
             Self::General => "Any profile",
+            Self::ChatDesktop => "ChatGPT desktop",
             Self::Chrome => "Google Chrome",
             Self::Edge => "Microsoft Edge",
             Self::Teams => "Microsoft Teams",
@@ -56,6 +75,7 @@ impl App {
     fn exe(self) -> &'static str {
         match self {
             Self::General => "",
+            Self::ChatDesktop => "ChatGPT.exe",
             Self::Chrome => "chrome.exe",
             Self::Edge => "msedge.exe",
             Self::Teams => "ms-teams.exe",
@@ -66,10 +86,25 @@ impl App {
         }
     }
     fn accepts(self, exe: Option<&str>) -> bool {
-        self == Self::General
-            || exe
-                .and_then(|p| Path::new(p).file_name())
-                .is_some_and(|name| name.eq_ignore_ascii_case(self.exe()))
+        self.accepts_with(exe, detected_chat)
+    }
+    fn accepts_with(self, exe: Option<&str>, detect: impl FnOnce() -> Option<String>) -> bool {
+        if self == Self::General {
+            return true;
+        }
+        let Some(exe) = exe else { return false };
+        let path = Path::new(exe);
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(self.exe()))
+        {
+            return true;
+        }
+        // Never select a CLI or a compatibility shim by name alone. The
+        // installed package must identify this exact older desktop GUI.
+        self == Self::ChatDesktop
+            && legacy_gui(path)
+            && detect().is_some_and(|gui| gui.eq_ignore_ascii_case(exe))
     }
     fn profile(self, cfg: &Config, preferred: usize) -> Option<usize> {
         let matches = |p: &Profile| self.accepts(p.exe.as_deref());
@@ -79,10 +114,47 @@ impl App {
             cfg.profiles.iter().position(matches)
         }
     }
+    // Detection suggests a new local profile. No executable paths are
+    // accepted from a pack, and nothing is written until an explicit save.
+    fn destination(
+        self,
+        cfg: &Config,
+        preferred: usize,
+        detect_chat: impl FnOnce() -> Option<String>,
+    ) -> Option<Target> {
+        if let Some(index) = self.profile(cfg, preferred) {
+            return Some(Target::Existing(index));
+        }
+        if self != Self::ChatDesktop {
+            return None;
+        }
+        detect_chat()
+            .filter(|path| {
+                let path = Path::new(path);
+                path.is_absolute()
+                    && (legacy_gui(path)
+                        || path
+                            .file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(self.exe())))
+            })
+            .map(Target::New)
+    }
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Command {
+    OpenCodex,
+    #[serde(rename = "open-chatgpt")]
+    OpenChatGPT,
+    SwitchToCodex,
+    SideChat,
+    #[serde(rename = "command-menu")]
+    ShowCommands,
+    NewChat,
+    FindInChat,
+    ToggleSidebar,
+    PrevChat,
+    NextChat,
     Back,
     Forward,
     Copy,
@@ -121,6 +193,7 @@ enum Command {
 const CTRL: u16 = 0x0200;
 const CTRL_SHIFT: u16 = 0x0300;
 const ALT: u16 = 0x0400;
+const CTRL_ALT: u16 = CTRL | ALT;
 const EXT: u16 = 0x0800;
 impl Command {
     fn spec(self) -> (&'static str, Binding) {
@@ -131,6 +204,16 @@ impl Command {
         };
         use Command::*;
         match self {
+            OpenCodex => ("Open Codex", preset(OPEN_CODEX)),
+            OpenChatGPT => ("Open ChatGPT", preset(OPEN_CHATGPT)),
+            SwitchToCodex => ("Switch to Codex", custom(ALT, VK_3)),
+            SideChat => ("Open side chat", custom(CTRL_ALT, VK_S)),
+            ShowCommands => ("Command menu", custom(CTRL_SHIFT, VK_P)),
+            NewChat => ("New chat", custom(CTRL, VK_N)),
+            FindInChat => ("Find in chat", custom(CTRL, VK_F)),
+            ToggleSidebar => ("Toggle sidebar", custom(CTRL, VK_B)),
+            PrevChat => ("Previous chat", preset(16)),
+            NextChat => ("Next chat", preset(17)),
             Back => ("History back", preset(3)),
             Forward => ("History forward", preset(4)),
             Copy => ("Copy", preset(5)),
@@ -175,6 +258,7 @@ impl Command {
         }
         let prefix = match b.hotkey & 0x0700 {
             CTRL_SHIFT => "Ctrl + Shift",
+            CTRL_ALT => "Ctrl + Alt",
             ALT => "Alt",
             _ => "Ctrl",
         };
@@ -217,6 +301,28 @@ const fn entry(title: &'static str, summary: &'static str, app: App, m: [Command
 }
 use Command::*;
 const BUILTINS: &[Entry] = &[
+    Entry {
+        title: "Codex + ChatGPT",
+        summary:
+            "Open either assistant with a side button. Keep the wheel and middle click as they are.",
+        pack: Pack {
+            schema: Version::One,
+            app: App::General,
+            mouse: [Some(OpenCodex), Some(OpenChatGPT), None, None, None],
+        },
+    },
+    entry(
+        "Codex controls",
+        "Switch to Codex, start a side chat and open the command menu in ChatGPT desktop.",
+        App::ChatDesktop,
+        [SwitchToCodex, SideChat, ShowCommands, PrevChat, NextChat],
+    ),
+    entry(
+        "ChatGPT controls",
+        "Start a chat, find text and toggle the sidebar. Tilt the wheel to switch chats.",
+        App::ChatDesktop,
+        [NewChat, FindInChat, ToggleSidebar, PrevChat, NextChat],
+    ),
     entry(
         "Text editing",
         "Select, copy and search. Tilt the wheel to move one word at a time.",
@@ -301,7 +407,12 @@ impl Pack {
         }
         for c in self.mouse.iter().flatten() {
             let binding = c.spec().1;
-            if !Self::allowed(self.app).any(|a| a == *c) || binding.chord().is_none() {
+            // Only these two fixed launch actions may omit a keyboard chord.
+            let launcher = matches!(c, OpenCodex | OpenChatGPT)
+                && matches!(binding.action, OPEN_CODEX | OPEN_CHATGPT)
+                && binding.hotkey == 0;
+            if !Self::allowed(self.app).any(|a| a == *c) || (!launcher && binding.chord().is_none())
+            {
                 return Err(
                     "This pack contains a shortcut outside the supported set for this app.".into(),
                 );

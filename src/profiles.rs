@@ -29,10 +29,11 @@ unsafe extern "system" fn focus(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i3
     }
 }
 impl Watch {
+    pub fn needed(cfg: &Config) -> bool {
+        cfg.indicators && cfg.profiles.len() > 1 || cfg.profiles.iter().any(|p| p.keys.is_some())
+    }
     pub unsafe fn start(cfg: &Config, h: HWND) -> Result<Option<Self>, String> {
-        if !(cfg.indicators && cfg.profiles.len() > 1
-            || cfg.profiles.iter().any(|p| p.keys.is_some()))
-        {
+        if !Self::needed(cfg) {
             return Ok(None);
         }
         let watch = SetWinEventHook(

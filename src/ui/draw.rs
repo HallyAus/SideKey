@@ -1,5 +1,6 @@
 use super::*;
 mod dashboard;
+mod notices;
 const fn rgb(hex: u32) -> u32 {
     (hex & 255) << 16 | hex & 0xff00 | hex >> 16
 }
@@ -131,7 +132,7 @@ impl Canvas<'_> {
         self.text(title, 3, WHITE, r(27, 8, 330, 43), DT_LEFT);
         self.btn(
             ACTIONS_EDITOR,
-            "◉   ACTIONS RING  +  SMART ACTIONS",
+            "◉   RING  +  SMART ACTIONS",
             r(261, 15, 243, 31),
             0,
         );
@@ -263,6 +264,8 @@ impl Canvas<'_> {
             "Share & sync"
         } else if p == INSIGHTS {
             "Battery & privacy"
+        } else if p == ALERTS {
+            "Notifications"
         } else if p == TOOLS {
             "Device tools"
         } else if p == PRESENT {
@@ -292,7 +295,9 @@ impl Canvas<'_> {
                 self.btn(REMOVE, "Remove profile", r(x - 143, 51, 128, 26), 2);
             }
         }
-        if matches!(p, SETTINGS | PRESENT | SHARING | TOOLS | INSIGHTS) || a.slot.get().is_some() {
+        if matches!(p, SETTINGS | PRESENT | SHARING | TOOLS | INSIGHTS | ALERTS)
+            || a.slot.get().is_some()
+        {
             return;
         }
         let menu: &[(u32, &str, &str)] = if kb {
@@ -1177,9 +1182,9 @@ impl Canvas<'_> {
                 ),
                 (
                     NOTICES,
-                    "Desktop notifications",
+                    "Notifications",
                     a.edit.borrow().notifications,
-                    "Caps Lock, Num Lock, Scroll Lock and low battery.",
+                    "Lock keys and low battery alerts.",
                 ),
             ]
             .into_iter()
@@ -1188,7 +1193,16 @@ impl Canvas<'_> {
                 let y = 163 + i as i32 * 73;
                 self.fill(r(184, y, 641, 1), PANEL);
                 self.text(title, 2, WHITE, r(184, y + 9, 470, 25), DT_LEFT);
-                self.text(detail, 0, FAINT, r(184, y + 32, 460, 25), DT_LEFT);
+                self.text(
+                    detail,
+                    0,
+                    FAINT,
+                    r(184, y + 32, if id == NOTICES { 380 } else { 460 }, 25),
+                    DT_LEFT,
+                );
+                if id == NOTICES {
+                    self.btn(ALERTS, "CUSTOMISE", r(577, y + 15, 113, 36), 2);
+                }
                 if id != STARTUP || a.start_ok.get() {
                     self.btn(
                         id,
@@ -1399,6 +1413,7 @@ impl App {
                 SHARING => c.sharing(),
                 TOOLS => c.device_tools(),
                 INSIGHTS => c.dashboard(),
+                ALERTS => c.notices(),
                 _ => c.settings(),
             }
             if self.slot.get().is_some() {

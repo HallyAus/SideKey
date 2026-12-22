@@ -29,6 +29,10 @@ const H: i32 = 620;
 const PRESET: usize = 100;
 const CURRENT: usize = BUILTINS.len();
 const IMPORTED: usize = CURRENT + 1;
+const LIST_TOP: i32 = 80;
+const LIST_STEP: i32 = 29;
+const LIST_HEIGHT: i32 = 28;
+const LOCAL_LABEL: i32 = LIST_TOP + CURRENT as i32 * LIST_STEP + 3;
 const SLOT: usize = 200;
 const PROFILE: usize = 300;
 const EXPORT: usize = 301;
@@ -157,11 +161,11 @@ impl Library {
         self.selected.set(index);
         let pack = self.shown().pack;
         self.enabled.set(pack.mouse.map(|s| s.is_some()));
-        self.destination.replace(
-            pack.app
-                .profile(&self.cfg, self.source)
-                .map(Target::Existing),
-        );
+        self.destination.replace(pack.app.destination(
+            &self.cfg,
+            self.source,
+            super::detected_chat,
+        ));
         self.refresh()
     }
     unsafe fn child(&self, id: usize) -> HWND {
@@ -226,11 +230,11 @@ impl Library {
     unsafe fn setup(&self) -> bool {
         for i in 0..=IMPORTED {
             let y = if i < CURRENT {
-                91 + i as i32 * 35
+                LIST_TOP + i as i32 * LIST_STEP
             } else {
-                471 + (i - CURRENT) as i32 * 35
+                LOCAL_LABEL + 23 + (i - CURRENT) as i32 * LIST_STEP
             };
-            if !self.button(PRESET + i, self.entry(i).title, (14, y, 208, 32)) {
+            if !self.button(PRESET + i, self.entry(i).title, (14, y, 208, LIST_HEIGHT)) {
                 return false;
             }
         }
@@ -540,7 +544,7 @@ pub unsafe fn configure(parent: HWND, cfg: &Config, index: usize) -> Option<Conf
 #[cfg(test)]
 mod tests {
     use super::*;
-    unsafe fn snapshot(app: &Library) {
+    unsafe fn snapshot(app: &Library, file: &str) {
         let (w, h) = (app.theme.px(W), app.theme.px(H));
         let n = (w * h * 4) as u32;
         let screen = GetDC(app.h);
@@ -606,7 +610,7 @@ mod tests {
         bytes.extend(std::slice::from_raw_parts(bits.cast::<u8>(), n as usize));
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/verification");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("action-packs.bmp"), bytes).unwrap();
+        std::fs::write(folder.join(file), bytes).unwrap();
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
@@ -625,7 +629,7 @@ mod tests {
             assert!(view.filtered().mouse[1].is_none());
             assert!(view.summary(false).contains("First cell"));
             assert!(!view.summary(true).contains("Examples"));
-            snapshot(&view);
+            snapshot(&view, "action-packs.bmp");
             view.imported.set(Some(BUILTINS[0].pack));
             view.select(IMPORTED);
             assert_eq!(view.cfg, old);
@@ -633,6 +637,46 @@ mod tests {
             assert!(view.result.borrow().is_none());
             release(view.h);
             assert_eq!(cfg, old);
+        }
+    }
+
+    #[test]
+    fn assistant_templates_support_partial_drafts_and_share_the_desktop_profile() {
+        unsafe {
+            let mut cfg = Config::default();
+            let chat = cfg.add_app(r"C:\Examples\ChatGPT.exe".into()).unwrap();
+            let view = create(null_mut(), &cfg, 0).unwrap();
+            assert_eq!(view.shown().title, "Codex + ChatGPT");
+            assert_eq!(view.enabled.get(), [true, true, false, false, false]);
+            for i in 2..5 {
+                assert_eq!(IsWindowEnabled(view.child(SLOT + i)), 0);
+            }
+            snapshot(&view, "action-packs-launch.bmp");
+            view.command(SLOT).unwrap();
+            assert!(!view.summary(false).contains("Open Codex"));
+            assert!(view.summary(false).contains("Open ChatGPT"));
+            view.command(SLOT + 1).unwrap();
+            assert_eq!(IsWindowEnabled(view.child(APPLY)), 0);
+            assert_eq!(IsWindowEnabled(view.child(EXPORT)), 0);
+            view.imported.set(Some(BUILTINS[0].pack));
+            view.select(1);
+            assert_eq!(view.shown().title, "Codex controls");
+            assert_eq!(*view.destination.borrow(), Some(Target::Existing(chat)));
+            let mut previous = RECT::default();
+            for id in (PRESET..=PRESET + IMPORTED).chain([IMPORT]) {
+                let mut rect = RECT::default();
+                assert_ne!(GetWindowRect(view.child(id), &mut rect), 0);
+                assert!(id == PRESET || previous.bottom <= rect.top);
+                previous = rect;
+            }
+            snapshot(&view, "action-packs-codex.bmp");
+            view.select(2);
+            assert_eq!(view.shown().title, "ChatGPT controls");
+            assert_eq!(*view.destination.borrow(), Some(Target::Existing(chat)));
+            view.command(CANCEL).unwrap();
+            assert!(view.result.borrow().is_none());
+            assert_eq!(view.cfg, cfg);
+            release(view.h);
         }
     }
 }

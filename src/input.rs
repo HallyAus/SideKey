@@ -296,7 +296,7 @@ impl Hooks {
                                     {
                                         break;
                                     }
-                                    if (crate::model::RING..=51).contains(&binding.action) {
+                                    if binding.ui_action() {
                                         PostMessageW(
                                             window as HWND,
                                             UI_ACTION,
@@ -415,6 +415,14 @@ mod tests {
             decode(WM_MOUSEHWHEEL, 0xff880000),
             Some(Event::Wheel(-120))
         ));
+    }
+    #[test]
+    fn assistant_buttons_never_generate_keyboard_input() {
+        for id in [OPEN_CODEX, OPEN_CHATGPT] {
+            let binding = Binding::preset(id);
+            assert!(binding.ui_action());
+            assert!(keys(binding).is_empty());
+        }
     }
     #[test]
     fn balanced_shortcuts() {

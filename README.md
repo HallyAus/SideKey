@@ -32,6 +32,34 @@ To keep using it, put the executable in a permanent folder before enabling sign-
 3. **Save changes** activates your draft. **Discard edits** returns to the saved configuration. Each direct hardware adjustment and Windows pointer change has its own confirmation. Saving a profile never applies its saved Options+ DPI or switches a paired channel.
 4. Closing the window keeps enabled shortcuts, notifications, an armed edge switch or an active pointer effect in the tray. Right-click the tray icon to pause, resume or quit. Start at sign-in is optional. It only runs a saved active configuration.
 
+## Changes in 2.3.0
+
+### Notifications
+
+Open **Settings > Notifications > Customise** or right-click the tray icon and choose **Notifications**. Select Caps Lock, Num Lock, Scroll Lock and low battery independently. Previewing an alert leaves the actual keyboard state unchanged. Save to apply your choices. Editing just these settings keeps active mouse and keyboard mappings running.
+
+![Examples of SideKey lock and status indicators](docs/lock-alerts.png)
+
+* Lock indicators appear briefly on the active display without taking focus. They replace each other when you toggle quickly. With lock alerts enabled, SideKey reads just the three Windows toggle states every 75 ms. Two transitions within a single sampling interval can still be missed. Pausing shortcuts also pauses live alerts. Preview remains available.
+* The low battery setting sends one Windows notification at 15% or below. That device needs a reading of at least 20% before the warning can trigger again. Windows notification settings can suppress it.
+* Use **Other indicators** for optional profile, DPI, battery check and default microphone status. These are the same preferences shown in **Battery & privacy**.
+* To open the app without activating saved shortcuts in that session, start `SideKey.exe --paused`. Select **Resume** when ready. This option does not change your sign-in preference.
+
+### Codex and ChatGPT
+
+Choose **Action packs**, review the destination and checked buttons, then select **Add to draft** and **Save changes**. A draft does not launch an app or change your live buttons.
+
+* **Codex + ChatGPT** offers Codex on Back and ChatGPT on Forward. Uncheck either assignment to keep its current action. You can also choose **Open Codex** and **Open ChatGPT** individually in the regular action picker, including for keyboard shortcuts and gestures.
+* **Codex controls** and **ChatGPT controls** are for the combined desktop app. They share the same executable profile. Choose one pack or mix selected rows. Applying both in full would replace the first set of assignments. The [action pack guide](src/extensions/README.md) lists the controls.
+* The launch actions request a new local Codex thread or ChatGPT home. If the installed OpenAI package lacks the requested route, SideKey uses the corresponding official website in your default browser. Neither action includes a prompt, clipboard contents or project path.
+* Check the [desktop app's Windows shortcuts](https://learn.chatgpt.com/docs/app/commands) if you have customised them. Precision hold reserves Ctrl + Alt + P when enabled, which also pins or unpins a chat in the desktop app.
+
+![Reviewing the two optional launch buttons in Action packs](docs/assistant-actions.png)
+
+### Reconnecting
+
+When a device misses a check, SideKey verifies it again before resuming assignments. A fresh battery reading or a recognised button report can bring the next check forward. A press received while the device is offline is never replayed.
+
 ## Changes in 2.2.0
 
 * **Reconnect after sleep or USB removal.** SideKey rechecks the receiver on wake and retries unavailable devices at increasing intervals from 2 seconds to a minute. It handles the two devices independently, so a sleeping keyboard can reconnect while the mouse keeps working. Hover over the tray icon to see which device is missing. A competing input manager or uncertain change can still pause shortcuts for review.
@@ -71,7 +99,7 @@ With Options+ still installed, the explicit `--stage-options` argument writes a 
 * **Gestures** supports tap, left, right, up and down. Assign Desktop gestures to a compatible button, hold it, move and release. An empty direction uses its built-in desktop action.
 * **Actions Ring + Smart Actions** opens the eight-segment ring and six named routines. Each routine can contain up to eight shortcut or plain-text steps with delays. Assign the ring or a routine from the action picker. Keep the target window and input focus steady during playback. Never put secrets into a routine. See [the action editor guide](src/actions/README.md).
 * **Spotlight** offers Highlight, Digital laser and Magnify. Select one to start. Press Escape or repeat the same command to stop. The lens draws a transient magnified view without writing images to disk.
-* **Desktop notifications** is opt-in for lock key changes and battery levels of 15% or lower. Windows can suppress notifications.
+* **Notifications** lets you choose individual lock key alerts and the low battery warning. Use **Customise** to preview the on-screen indicator.
 
 ## Devices and switching
 
@@ -94,7 +122,7 @@ Each transfer is a readable .skx package. A SHA-256 checksum detects corruption.
 
 ## Action packs and device tools
 
-**Action packs** provides ten local shortcut templates and an import and export dialog. A selected template creates a draft mapping. Save and activate it after review. See the [action pack guide](src/extensions/README.md). Vendor Marketplace packages and external plug-in code are unsupported.
+**Action packs** includes 13 local shortcut templates and an import and export dialog. A selected template creates a draft mapping. Save and activate it after review. See the [action pack guide](src/extensions/README.md). Vendor Marketplace packages and external plug-in code are unsupported.
 
 **Device tools** reads the firmware identifiers over Bolt. Wake either device and select **Refresh** if needed. Select a firmware card to open its release notes. The offline references checked on 22 December 2026 are [MX Master 3S 22.2.9](https://support.logi.com/hc/en-us/articles/30414245927063-Firmware-Release-Notes-MX-Master-3S) and [MX Keys S 81.2.17](https://support.logi.com/hc/en-us/articles/39066494614423-MX-Keys-S-Firmware-Release-Notes). The former addresses wheel scrolling and the latter prepares the keyboard for Enhanced Easy-Switch. These are published releases. An eligibility check for a particular device requires Options+.
 

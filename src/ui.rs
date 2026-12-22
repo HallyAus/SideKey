@@ -28,6 +28,7 @@ mod draw;
 mod features;
 mod indicator;
 mod insights;
+mod notices;
 mod precision;
 mod transfer;
 mod tray;
@@ -50,6 +51,12 @@ const HISTORY: u32 = 212;
 const PRECISION: u32 = 213;
 const INDICATORS: u32 = 214;
 const STATS_REFRESH: u32 = 215;
+const ALERTS: u32 = 216;
+const LOCK_CAPS: u32 = 217;
+const LOCK_SCROLL: u32 = 219;
+const LOW_BATTERY: u32 = 220;
+const PREVIEW_LOCK: u32 = 221;
+const SELECT_END: u32 = SELECT + ACTIONS.len() as u32 - 1;
 const W: i32 = 1012;
 const H: i32 = 558;
 const HOME: u32 = 1;
@@ -114,7 +121,8 @@ type HardwareViews = [Vec<(String, String)>; 2];
 struct App {
     insights: insights::Insights,
     precision: RefCell<Option<precision::Precision>>,
-    indicator: Cell<HWND>,
+    indicator: indicator::Overlay,
+    preview_on: Cell<bool>,
     mic_pending: Cell<bool>,
     active_name: RefCell<Option<String>>,
     board: transfer::Board,
@@ -297,13 +305,40 @@ impl App {
     fn candidates(&self) -> Vec<usize> {
         let q = self.query.borrow().to_lowercase();
         let mut order = vec![
-            0, 1, 2, 42, 5, 6, 7, 8, 9, 43, 44, 45, 46, 47, 48, 49, 50, 51, 21, 23, 27, 28, 31, 32,
+            0,
+            1,
+            2,
+            42,
+            OPEN_CODEX as usize,
+            OPEN_CHATGPT as usize,
+            5,
+            6,
+            7,
+            8,
+            9,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            21,
+            23,
+            27,
+            28,
+            31,
+            32,
         ];
         order.extend(
             (3..crate::model::RING as usize)
                 .filter(|i| !matches!(i, 5..=9 | 21 | 23 | 27 | 28 | 31 | 32)),
         );
-        order.extend(52..ACTIONS.len());
+        order.extend(
+            (52..ACTIONS.len()).filter(|&id| !matches!(id as u8, OPEN_CODEX | OPEN_CHATGPT)),
+        );
         let cfg = self.edit.borrow();
         order.retain(|&i| {
             let (label, name, ..) = ACTIONS[i];
@@ -462,12 +497,13 @@ impl App {
     }
     unsafe fn stop(&self) -> Result<(), String> {
         self.dismiss();
+        self.cancel_mic();
         self.active_name.take();
         let dpi = self.precision.take().map(|mut p| p.finish()).transpose();
         self.cancel_edge();
         actions::cancel();
         spotlight::cancel();
-        KillTimer(self.h, 45);
+        self.stop_locks();
         self.hooks.borrow_mut().take();
         self.watch.borrow_mut().take();
         self.shortcuts.borrow_mut().take();
@@ -497,11 +533,7 @@ impl App {
         self.hooks.replace(hooks);
         self.service.replace(service);
         self.precision.replace(precision);
-        if cfg.notifications {
-            self.locks(false);
-            self.low.set([false; 2]);
-            SetTimer(self.h, 45, 400, None);
-        }
+        self.start_locks(cfg);
         Ok(())
     }
     unsafe fn apply(&self) {
@@ -524,12 +556,30 @@ impl App {
             self.prompt(if cfg.output_conflict(){"A mouse, gesture or special key sends a key that has its own assignment. Remove one of the assignments before saving."}else{"Check the shortcuts and Smart Actions before saving. A key sent by an action cannot trigger another assigned key."});
             return false;
         }
-        if (cfg.special.active() || self.service.borrow().is_some()) && self.reading.get() {
+        let local_only = self.saved.borrow().same_input_settings(&cfg);
+        if !local_only
+            && (cfg.special.active() || self.service.borrow().is_some())
+            && self.reading.get()
+        {
             self.prompt("Wait for the device check to finish before saving button assignments.");
             return false;
         }
         let prior = self.saved.borrow().start;
-        if let Err(e) = self.activate(&cfg) {
+        // Notification and history edits should not interrupt either
+        // device listener or unregister the user's keyboard shortcuts.
+        let mut added_watch = None;
+        if local_only {
+            if !self.paused.get() && self.watch.borrow().is_none() && profiles::Watch::needed(&cfg)
+            {
+                match profiles::Watch::start(&cfg, self.h) {
+                    Ok(w) => added_watch = w,
+                    Err(e) => {
+                        self.prompt(&e);
+                        return false;
+                    }
+                }
+            }
+        } else if let Err(e) = self.activate(&cfg) {
             self.apply();
             self.prompt(&e);
             return false;
@@ -544,10 +594,24 @@ impl App {
         let result = crate::model::save(&self.path, &self.source.borrow(), &cfg);
         match result {
             Ok(raw) => {
-                let enable_history = cfg.battery_history && !self.saved.borrow().battery_history;
+                let start_reading = (cfg.battery_history && !self.saved.borrow().battery_history)
+                    || (cfg.battery_alerts() && !self.saved.borrow().battery_alerts());
+                if local_only {
+                    if let Some(w) = added_watch {
+                        self.watch.replace(Some(w));
+                    } else if !profiles::Watch::needed(&cfg) {
+                        self.watch.take();
+                    }
+                    if !cfg.indicators {
+                        self.cancel_mic();
+                        self.active_name.take();
+                    }
+                    self.dismiss();
+                    self.start_locks(&cfg);
+                }
                 self.source.replace(Some(raw));
                 self.saved.replace(cfg);
-                if enable_history && !self.paused.get() && !cfg!(test) {
+                if start_reading && !self.paused.get() && !cfg!(test) {
                     if self.reading.get() {
                         self.queued.set(true);
                     } else {
@@ -561,7 +625,9 @@ impl App {
                 true
             }
             Err(e) => {
-                self.apply();
+                if !local_only {
+                    self.apply();
+                }
                 let undo = if cfg.start != prior && startup::set(prior).is_err() {
                     " Check your sign-in setting."
                 } else {
@@ -609,11 +675,17 @@ impl App {
     unsafe fn command(&self, id: u32, _code: u32) {
         let page = self.page.get();
         match id {
-            HOME..=SETTINGS | SPECIAL_KEYS..=K_SWITCH | PRESENT | SHARING | TOOLS | INSIGHTS => {
-                self.page(id)
-            }
+            HOME..=SETTINGS
+            | SPECIAL_KEYS..=K_SWITCH
+            | PRESENT
+            | SHARING
+            | TOOLS
+            | INSIGHTS
+            | ALERTS => self.page(id),
             STATS_REFRESH if page == INSIGHTS => self.read_insights(),
             HISTORY | PRECISION | INDICATORS if page == INSIGHTS => self.insight_setting(id),
+            INDICATORS if page == ALERTS => self.insight_setting(id),
+            LOCK_CAPS..=PREVIEW_LOCK if page == ALERTS => self.alert_choice(id),
             SEND_TEXT..=SYNC_REFRESH | ITEM..=NEWER => self.transfer(id),
             201..=208 => self.device_tool(id),
             PACKS => {
@@ -654,8 +726,12 @@ impl App {
             }
             IMPORT | EXPORT => self.backup(id == EXPORT),
             NOTICES => {
-                let on = self.edit.borrow().notifications;
-                self.edit.borrow_mut().notifications = !on;
+                let mut cfg = self.edit.borrow_mut();
+                cfg.notifications = !cfg.notifications;
+                if cfg.notifications && !cfg.lock_alerts() && !cfg.battery_alerts() {
+                    cfg.alerts = Alerts::default();
+                }
+                drop(cfg);
                 self.invalidate()
             }
             OVERLAY..=72 => {
@@ -674,6 +750,8 @@ impl App {
             BACK => {
                 if self.slot.get().is_some() {
                     self.drawer(None)
+                } else if page == ALERTS {
+                    self.page(SETTINGS)
                 } else {
                     self.page(HOME)
                 }
@@ -766,7 +844,7 @@ impl App {
                 });
                 self.invalidate();
             }
-            SELECT..=364 if self.slot.get().is_some() => {
+            SELECT..=SELECT_END if self.slot.get().is_some() => {
                 let choice = (id - SELECT) as u8;
                 if choice == CUSTOM {
                     self.custom.set(true);
@@ -935,6 +1013,7 @@ impl App {
             return;
         }
         AppendMenuW(menu, MF_STRING, OPEN as usize, w!("Open SideKey"));
+        AppendMenuW(menu, MF_STRING, ALERTS as usize, w!("Notifications…"));
         AppendMenuW(
             menu,
             MF_STRING,
@@ -994,7 +1073,7 @@ impl App {
         DestroyMenu(menu);
         PostMessageW(self.h, WM_NULL, 0, 0);
         if id > 0 {
-            if id as u32 == INSIGHTS {
+            if matches!(id as u32, INSIGHTS | ALERTS) {
                 ShowWindow(self.h, SW_RESTORE);
                 SetForegroundWindow(self.h);
             }
@@ -1020,7 +1099,8 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         precision::LOWERED | precision::DONE => app.precision_event(m, a, b),
         WM_TIMER if a == precision::REAP => app.reap_precision(),
         indicator::MIC => app.mic_done(a),
-        WM_TIMER if a == indicator::TIMER => app.dismiss(),
+        WM_TIMER if a == indicator::TIMER => app.indicator_tick(),
+        crate::assistants::FAILED => app.launch_failed(a as u8),
         TRAFFIC_DONE => {
             app.insights.busy.set(false);
             app.invalidate();
@@ -1035,9 +1115,13 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
                     .ending_session
                     .set(m == WM_QUERYENDSESSION || a != 0);
                 if m == WM_ENDSESSION && a == 0 {
+                    app.start_locks(&app.saved.borrow());
                     return 0;
                 }
             }
+            app.stop_locks();
+            app.dismiss();
+            app.cancel_mic();
             let outcome = app
                 .precision
                 .borrow_mut()
@@ -1060,6 +1144,7 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
                 return 1;
             }
             if !app.paused.get() {
+                app.start_locks(&app.saved.borrow());
                 if let Some(s) = app.service.borrow().as_ref() {
                     s.wake();
                 }
@@ -1277,12 +1362,12 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             app.preview.set(None);
             app.invalidate();
         }
-        WM_TIMER if a == 45 => app.locks(true),
+        WM_TIMER if a == notices::LOCK_TIMER => app.check_locks(),
         WM_TIMER if a == 46 => app.edge_tick(),
         WM_TIMER if a == 44 => {
             if (IsWindowVisible(h) != 0 && IsIconic(h) == 0)
                 || (!app.paused.get()
-                    && (app.saved.borrow().notifications || app.saved.borrow().battery_history))
+                    && (app.saved.borrow().battery_alerts() || app.saved.borrow().battery_history))
             {
                 app.refresh_battery();
             }
@@ -1361,7 +1446,8 @@ unsafe fn make(
     let app = Rc::new(App {
         insights: Default::default(),
         precision: Default::default(),
-        indicator: Cell::new(null_mut()),
+        indicator: Default::default(),
+        preview_on: Cell::new(true),
         mic_pending: Cell::new(false),
         active_name: Default::default(),
         hardware: Default::default(),
@@ -1460,6 +1546,7 @@ unsafe fn run() -> Result<(), String> {
             SHARING,
             TOOLS,
             INSIGHTS,
+            ALERTS,
             HOME,
         ] {
             app.page(page);
@@ -1515,13 +1602,16 @@ unsafe fn run() -> Result<(), String> {
     if startup.is_err() {
         app.start_ok.set(false);
     }
+    // A session-only startup option for upgrades of a paused instance.
+    // Do not change the saved profile or the normal sign-in command.
+    app.paused.set(std::env::args_os().any(|v| v == "--paused"));
     app.apply();
     let tray = app.tray_icon(true);
     SetTimer(app.h, 44, 300000, None);
     if background
         && tray
         && !app.paused.get()
-        && (app.saved.borrow().notifications || app.saved.borrow().battery_history)
+        && (app.saved.borrow().battery_alerts() || app.saved.borrow().battery_history)
     {
         app.refresh_battery()
     }
@@ -1694,6 +1784,41 @@ mod tests {
             assert!(app.service.borrow().is_none());
             app.close(true);
             INSTANCE.with(|s| s.take());
+        }
+    }
+
+    #[test]
+    fn preferences_can_save_during_a_read_without_restarting_input() {
+        unsafe {
+            let path = std::env::temp_dir().join(format!(
+                "SideKey-alerts-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let mut cfg = Config::default();
+            cfg.special.thumb = Binding::preset(GESTURE);
+            let app = make(path.clone(), devices::detect(), cfg.clone(), None).unwrap();
+            app.reading.set(true);
+            app.command(ALERTS, 0);
+            assert!(app.service.borrow().is_none());
+            app.command(LOCK_CAPS, 0);
+            assert_eq!(app.edit.borrow().alerts.locks, [true, false, false]);
+            assert!(app.commit());
+            assert!(app.saved.borrow().lock_alerts());
+            assert!(app.service.borrow().is_none());
+            assert!(app.reading.get());
+            assert_eq!(app.saved.borrow().special, cfg.special);
+            app.paused.set(true);
+            app.locks.set([true; 3]);
+            SendMessageW(app.h, WM_TIMER, notices::LOCK_TIMER, 0);
+            assert_eq!(app.locks.get(), [true; 3]);
+            app.reading.set(false);
+            app.close(true);
+            INSTANCE.with(|s| s.take());
+            fs::remove_file(path).unwrap();
         }
     }
 
@@ -1911,6 +2036,27 @@ mod tests {
             render(&app, "pointer.bmp");
             app.command(SETTINGS, 0);
             render(&app, "settings.bmp");
+            assert!(app.targets.borrow().iter().any(|t| t.0 == ALERTS));
+            app.command(ALERTS, 0);
+            app.command(NOTICES, 0);
+            render(&app, "notifications.bmp");
+            assert!(app.targets.borrow().iter().any(|t| t.0 == PREVIEW_LOCK));
+            let previous = app.edit.borrow().clone();
+            app.command(PREVIEW_LOCK, 0);
+            assert!(!app.preview_on.get());
+            assert_eq!(*app.edit.borrow(), previous);
+            app.command(LOCK_SCROLL, 0);
+            app.command(LOW_BATTERY, 0);
+            assert!(!app.edit.borrow().battery_alerts());
+            app.command(INDICATORS, 0);
+            render(&app, "notifications-off.bmp");
+            app.command(REVERT, 0);
+            app.paused.set(true);
+            render(&app, "notifications-paused.bmp");
+            assert!(app.targets.borrow().iter().any(|t| t.0 == PAUSE));
+            app.paused.set(false);
+            app.command(BACK, 0);
+            assert_eq!(app.page.get(), SETTINGS);
             app.command(GESTURES, 0);
             render(&app, "gestures.bmp");
             app.command(ROW + 4, 0);
@@ -1945,6 +2091,18 @@ mod tests {
             assert!(app.targets.borrow().iter().any(|t| t.0 == ROW));
             app.command(ROW, 0);
             render(&app, "picker.bmp");
+            for id in [OPEN_CODEX, OPEN_CHATGPT] {
+                assert_eq!(
+                    app.candidates()
+                        .into_iter()
+                        .filter(|i| *i == id as usize)
+                        .count(),
+                    1
+                );
+                app.command(SELECT + u32::from(id), 0);
+                assert_eq!(app.binding(0), Binding::preset(id));
+                app.command(ROW, 0);
+            }
             app.command(SELECT + 5, 0);
             assert_eq!(app.binding(0).action, 5);
             app.command(ROW + 3, 0);

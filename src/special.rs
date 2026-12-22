@@ -167,6 +167,9 @@ struct Signals {
     stop: AtomicBool,
     wake: AtomicBool,
     cancel_check: AtomicBool,
+    // Hints have no authority to arm a control or deliver an action. Each
+    // bit requests an earlier check for one device, coalescing duplicates.
+    seen: AtomicUsize,
     // One writer (the listener). Odd generations are online. An offline
     // transition invalidates only messages from that particular device.
     generation: [AtomicUsize; 2],
@@ -180,6 +183,13 @@ impl Signals {
     }
     fn online(&self, device: usize) -> bool {
         self.generation[device].load(Ordering::Acquire) & 1 != 0
+    }
+    fn mark_seen(&self, device: usize) -> bool {
+        if self.online(device) || self.interrupted() {
+            return false;
+        }
+        let bit = 1 << device;
+        self.seen.fetch_or(bit, Ordering::AcqRel) & bit == 0
     }
     fn set(&self, device: usize, online: bool) -> bool {
         if self.online(device) == online {
@@ -286,6 +296,21 @@ impl Service {
         self.inbox.signals.wake.store(true, Ordering::Release);
         if let Some(worker) = &self.thread {
             worker.thread().unpark();
+        }
+    }
+    /// Fresh battery responses can indicate that a sleeping device is back.
+    /// Leave the live notification stream and other device untouched.
+    pub fn seen_devices(&self, seen: [bool; 2]) {
+        let mut added = false;
+        for (device, present) in seen.into_iter().enumerate() {
+            if present {
+                added |= self.inbox.signals.mark_seen(device);
+            }
+        }
+        if added {
+            if let Some(worker) = &self.thread {
+                worker.thread().unpark();
+            }
         }
     }
     pub fn online(&self) -> [bool; 2] {

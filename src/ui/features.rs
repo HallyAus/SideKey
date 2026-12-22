@@ -272,10 +272,22 @@ impl App {
         self.reading.set(false);
         self.writing.set(false);
         self.batteries.set(levels);
+        if !self.paused.get() {
+            if let Some(s) = self.service.borrow().as_ref() {
+                s.seen_devices(levels.map(|value| value.is_some()));
+            }
+        }
         let mut checked = SYSTEMTIME::default();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut checked);
         self.battery_time.set(Some(checked));
-        if self.insights.show_battery.replace(false) {
+        let mut low = self.low.get();
+        let warnings = notices::low_changes(
+            &mut low,
+            levels,
+            !self.paused.get() && self.saved.borrow().battery_alerts(),
+        );
+        self.low.set(low);
+        if self.insights.show_battery.replace(false) && !warnings.contains(&true) {
             let [mouse, keys] =
                 levels.map(|p| p.map_or_else(|| "unavailable".into(), |n| format!("{n}%")));
             self.announce(
@@ -302,28 +314,26 @@ impl App {
             }
             None => {}
         }
-        let mut low = self.low.get();
-        let mut warnings = Vec::new();
-        for (i, v) in levels.into_iter().enumerate() {
-            if let Some(v) = v {
-                if v <= 15 && !low[i] {
-                    warnings.push(format!(
-                        "{} battery at {v}%",
+        if warnings.contains(&true) {
+            let text = warnings
+                .into_iter()
+                .enumerate()
+                .filter(|(_, warn)| *warn)
+                .map(|(i, _)| {
+                    format!(
+                        "{} battery at {}%",
                         if i == 0 {
                             self.mouse_name()
                         } else {
                             self.key_name()
-                        }
-                    ))
-                }
-                low[i] = v <= 15;
-            }
+                        },
+                        levels[i].unwrap_or_default()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.notify(&text);
         }
-        if !warnings.is_empty() {
-            self.announce(&warnings.join("   •   "), false);
-            self.notify(&warnings.join("\n"))
-        }
-        self.low.set(low);
         if self.queued.replace(false) && !self.reading.get() {
             self.refresh_battery()
         }
@@ -448,7 +458,9 @@ impl App {
         }
     }
     pub(super) unsafe fn notify(&self, text: &str) {
-        if self.paused.get() || !self.tray.get() || !self.saved.borrow().notifications {
+        // Low battery opt-in is checked by the caller. A device recovery or
+        // shortcut failure must remain visible even with lock alerts off.
+        if !self.tray.get() {
             return;
         }
         let mut n = NOTIFYICONDATAW {
@@ -465,20 +477,6 @@ impl App {
         n.szInfoTitle[..7].copy_from_slice(&wide("SideKey")[..7]);
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
-    pub(super) unsafe fn locks(&self, send: bool) {
-        let now = [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL].map(|v| GetKeyState(v as i32) & 1 != 0);
-        let old = self.locks.replace(now);
-        if send && old != now {
-            let text = ["Caps Lock", "Num Lock", "Scroll Lock"]
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| old[*i] != now[*i])
-                .map(|(i, s)| format!("{s} {}", if now[i] { "on" } else { "off" }))
-                .collect::<Vec<_>>()
-                .join("\n");
-            self.notify(&text)
-        }
-    }
     pub(super) unsafe fn route(&self, b: Binding, target: HWND) {
         if self.paused.get()
             || target.is_null()
@@ -494,6 +492,14 @@ impl App {
             return;
         }
         let ok = match b.action {
+            OPEN_CODEX | OPEN_CHATGPT => {
+                if let Err(e) = crate::assistants::open(b.action, self.h) {
+                    self.notify(e);
+                    false
+                } else {
+                    true
+                }
+            }
             42..=48 => {
                 let cfg = self.saved.borrow().actions.clone();
                 actions::trigger(self.h, &cfg, b.action, target);

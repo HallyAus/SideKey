@@ -17,6 +17,8 @@ pub const CUSTOM: u8 = 1;
 pub const GESTURE: u8 = 2;
 pub const RING: u8 = 42;
 pub const SPOTLIGHT: u8 = 49;
+pub const OPEN_CODEX: u8 = 65;
+pub const OPEN_CHATGPT: u8 = 66;
 pub const TASKVIEW: u8 = 23;
 pub const DESKTOP_LEFT: u8 = 24;
 pub const DESKTOP_RIGHT: u8 = 25;
@@ -100,6 +102,8 @@ pub const ACTIONS: &[(&str, &str, u8, u16)] = &[
     ("Task Manager", "Ctrl + Shift + Esc", CTRL | SH, VK_ESCAPE),
     ("Start slideshow", "F5", 0, VK_F5),
     ("End slideshow", "Esc", 0, VK_ESCAPE),
+    ("Open Codex", "New local chat or web", 0, 0),
+    ("Open ChatGPT", "ChatGPT home", 0, 0),
 ];
 #[derive(Copy, Clone, Default, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct Binding {
@@ -123,12 +127,12 @@ impl Binding {
             && !matches!(vk,1..=6|VK_SHIFT|VK_CONTROL|VK_MENU|VK_LWIN|VK_RWIN|0xa0..=0xa5)
             && self.hotkey >> 8 <= 15
     }
+    pub fn ui_action(self) -> bool {
+        (RING..=SPOTLIGHT + 2).contains(&self.action)
+            || matches!(self.action, OPEN_CODEX | OPEN_CHATGPT)
+    }
     pub fn chord(self) -> Option<Vec<u16>> {
-        if !self.valid(0)
-            || self.action == 0
-            || self.action == GESTURE
-            || (RING..=SPOTLIGHT + 2).contains(&self.action)
-        {
+        if !self.valid(0) || self.action == 0 || self.action == GESTURE || self.ui_action() {
             return None;
         }
         let (_, _, mut mods, mut vk) = ACTIONS[self.action as usize];
@@ -213,6 +217,23 @@ impl Profile {
             .unwrap_or_else(|| "All apps".into())
     }
 }
+// Older profiles used a single opt-in for all four alerts. Preserve it
+// and default each individual choice to the previous behaviour.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(default)]
+pub struct Alerts {
+    pub locks: [bool; 3],
+    pub low_battery: bool,
+}
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            locks: [true; 3],
+            low_battery: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct Config {
     #[serde(default)]
@@ -221,6 +242,8 @@ pub struct Config {
     pub special: crate::special::Special,
     #[serde(default)]
     pub notifications: bool,
+    #[serde(default)]
+    pub alerts: Alerts,
     #[serde(default)]
     pub precision: bool,
     #[serde(default)]
@@ -241,6 +264,7 @@ impl Default for Config {
             actions: Default::default(),
             special: Default::default(),
             notifications: false,
+            alerts: Alerts::default(),
             precision: false,
             indicators: false,
             battery_history: false,
@@ -251,6 +275,20 @@ impl Default for Config {
     }
 }
 impl Config {
+    pub fn lock_alerts(&self) -> bool {
+        self.notifications && self.alerts.locks.contains(&true)
+    }
+    pub fn battery_alerts(&self) -> bool {
+        self.notifications && self.alerts.low_battery
+    }
+    pub fn same_input_settings(&self, next: &Self) -> bool {
+        let mut copy = self.clone();
+        copy.notifications = next.notifications;
+        copy.alerts = next.alerts;
+        copy.indicators = next.indicators;
+        copy.battery_history = next.battery_history;
+        copy == *next
+    }
     /// Portable profiles cannot opt this PC into local features.
     pub fn retain_local(&mut self, local: &Self) {
         self.start = local.start;
@@ -267,7 +305,8 @@ impl Config {
         self.keyboard.iter().any(|b| b.action != 0)
             || self.mouse_active()
             || self.special.active()
-            || self.notifications
+            || self.lock_alerts()
+            || self.battery_alerts()
             || self.precision
             || self.battery_history
             || self
@@ -510,7 +549,9 @@ mod tests {
         let old = serde_json::json!({"profiles":[{"exe":null,"buttons":Buttons::default()}],"start":false});
         let cfg: Config = serde_json::from_value(old).unwrap();
         assert_eq!(cfg, Config::default());
-        assert_eq!(ACTIONS.len(), 65);
+        assert_eq!(ACTIONS.len(), 67);
+        assert_eq!(ACTIONS[OPEN_CODEX as usize].0, "Open Codex");
+        assert_eq!(ACTIONS[OPEN_CHATGPT as usize].0, "Open ChatGPT");
         assert_eq!(Binding::preset(52).chord(), Some(vec![VK_LWIN, VK_H]));
         assert_eq!(
             Binding::preset(53).chord(),
@@ -751,10 +792,10 @@ mod tests {
             .unwrap(),
             [VK_CONTROL, VK_MENU, VK_K]
         );
-        for a in (3..RING).chain(SPOTLIGHT + 3..ACTIONS.len() as u8) {
+        for a in (3..RING).chain(SPOTLIGHT + 3..OPEN_CODEX) {
             assert!(Binding::preset(a).chord().unwrap().len() <= 5)
         }
-        for a in RING..=SPOTLIGHT + 2 {
+        for a in (RING..=SPOTLIGHT + 2).chain([OPEN_CODEX, OPEN_CHATGPT]) {
             assert!(Binding::preset(a).chord().is_none())
         }
         assert!(!Binding::preset(GESTURE).valid(3));

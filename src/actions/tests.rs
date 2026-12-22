@@ -44,7 +44,17 @@ fn serialization_labels_and_defaults() {
 #[test]
 fn shortcuts_and_cycles() {
     let mut cfg = Actions::default();
-    for nested in [RING, FIRST, LAST, GESTURE, 49, 51, u8::MAX] {
+    for nested in [
+        RING,
+        FIRST,
+        LAST,
+        GESTURE,
+        49,
+        51,
+        crate::model::OPEN_CODEX,
+        crate::model::OPEN_CHATGPT,
+        u8::MAX,
+    ] {
         cfg.routines[0].steps[0].binding = Binding::preset(nested);
         assert!(!cfg.valid());
         assert!(cfg.plan(Binding::preset(FIRST)).is_empty());

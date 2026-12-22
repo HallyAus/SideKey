@@ -25,14 +25,116 @@ fn every_template_round_trips_and_only_changes_its_draft() {
         assert_eq!(changed, untouched);
         assert_eq!(cfg, untouched);
         for c in pack.mouse.into_iter().flatten() {
-            assert!(c.spec().1.chord().is_some());
+            let binding = c.spec().1;
+            match c {
+                OpenCodex => assert_eq!(binding, Binding::preset(OPEN_CODEX)),
+                OpenChatGPT => assert_eq!(binding, Binding::preset(OPEN_CHATGPT)),
+                _ => assert!(binding.chord().is_some()),
+            }
             assert!(!c.shortcut().is_empty());
         }
     }
 }
+
+#[test]
+fn launchers_are_fixed_actions_and_each_can_be_excluded() {
+    let pack = Pack::decode(br#"{"schema":"sidekey.actions.v1","app":"general","mouse":["open-codex","open-chatgpt",null,null,null]}"#).unwrap();
+    assert_eq!(BUILTINS[0].pack, pack);
+    let mut cfg = Config::default();
+    cfg.profiles[0].buttons = [3, 4, 43, 45, 46].map(Binding::preset);
+    for (i, chosen) in [OPEN_CODEX, OPEN_CHATGPT].into_iter().enumerate() {
+        let selected = pack.filtered(std::array::from_fn(|n| n == i));
+        let changed = selected.changes(&cfg, &Target::Existing(0)).unwrap();
+        let mut expected = cfg.clone();
+        expected.profiles[0].buttons[i] = Binding::preset(chosen);
+        assert_eq!(changed, expected);
+        assert_eq!(Pack::from_profile(&changed.profiles[0]), selected);
+    }
+}
+
+#[test]
+fn desktop_templates_use_the_exact_windows_shortcuts_and_never_target_all_apps() {
+    let cfg = Config::default();
+    let gui = r"C:\Apps\app\ChatGPT.exe";
+    let target = App::ChatDesktop
+        .destination(&cfg, 0, || Some(gui.into()))
+        .unwrap();
+    assert_eq!(target, Target::New(gui.into()));
+    assert!(App::ChatDesktop.destination(&cfg, 0, || None).is_none());
+    let previous = vec![VK_CONTROL, VK_SHIFT, VK_TAB];
+    let next = vec![VK_CONTROL, VK_TAB];
+    for (i, expected) in [
+        [
+            vec![VK_MENU, VK_3],
+            vec![VK_CONTROL, VK_MENU, VK_S],
+            vec![VK_CONTROL, VK_SHIFT, VK_P],
+            previous.clone(),
+            next.clone(),
+        ],
+        [
+            vec![VK_CONTROL, VK_N],
+            vec![VK_CONTROL, VK_F],
+            vec![VK_CONTROL, VK_B],
+            previous,
+            next,
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let pack = BUILTINS[i + 1].pack;
+        assert_eq!(pack.app, App::ChatDesktop);
+        assert!(pack.changes(&cfg, &Target::Existing(0)).is_err());
+        let change = pack.changes(&cfg, &target).unwrap();
+        assert_eq!(change.profiles[0], cfg.profiles[0]);
+        assert_eq!(
+            change.profiles[1].buttons.map(|b| b.chord().unwrap()),
+            expected
+        );
+        assert_eq!(
+            pack.app
+                .destination(&change, 0, || panic!("unnecessary lookup")),
+            Some(Target::Existing(1))
+        );
+        assert!(!String::from_utf8(pack.encode().unwrap())
+            .unwrap()
+            .contains(".exe"));
+    }
+    assert_eq!(SideChat.shortcut(), "Ctrl + Alt + S");
+    assert_eq!(SwitchToCodex.shortcut(), "Alt + 3");
+    assert_eq!(ShowCommands.shortcut(), "Ctrl + Shift + P");
+    assert_eq!(cfg, Config::default());
+}
+
+#[test]
+fn older_codex_gui_requires_an_exact_package_match_without_cli_fallback() {
+    let gui = r"C:\Apps\app\Codex.exe";
+    let app = App::ChatDesktop;
+    assert!(app.accepts(Some(r"C:\Apps\CHATGPT.EXE")));
+    assert!(!app.accepts(Some(gui)));
+    assert!(app.accepts_with(Some(gui), || Some(gui.into())));
+    assert!(!app.accepts_with(Some(gui), || Some(r"C:\Apps\app\ChatGPT.exe".into())));
+    for other in [
+        r"C:\bin\codex.exe",
+        r"C:\Apps\app\resources\codex.exe",
+        r"C:\Apps\my-chatgpt.exe",
+        "ChatGPT-helper.exe",
+    ] {
+        assert!(!app.accepts_with(Some(other), || Some(gui.into())));
+        assert!(app
+            .destination(&Config::default(), 0, || Some(other.into()))
+            .is_none());
+    }
+}
+
 #[test]
 fn strict_format_and_app_scope() {
     for bad in [
+        r#"{"schema":"sidekey.actions.v1","app":"general","mouse":["switch-to-codex",null,null,null,null]}"#,
+        r#"{"schema":"sidekey.actions.v1","app":"chrome","mouse":["new-chat",null,null,null,null]}"#,
+        r#"{"schema":"sidekey.actions.v1","app":"chat-desktop","mouse":["open-terminal",null,null,null,null]}"#,
+        r#"{"schema":"sidekey.actions.v1","app":"general","mouse":["open-codex",null,null,null,null],"url":"https://example.invalid"}"#,
+        r#"{"schema":"sidekey.actions.v1","app":"general","mouse":[{"open-chatgpt":"anything"},null,null,null,null]}"#,
         r#"{"schema":"sidekey.actions.v1","app":"general","mouse":["new-tab",null,null,null,null]}"#,
         r#"{"schema":"sidekey.actions.v1","app":"general","mouse":["copy",null,null,null,null],"startup":true}"#,
         r#"{"schema":"sidekey.actions.v1","app":"general","mouse":["copy",null,null,null,null],"text":"private"}"#,

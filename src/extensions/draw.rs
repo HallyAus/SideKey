@@ -1,3 +1,4 @@
+use super::super::{App, Command};
 use super::*;
 const fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xff00) | (c >> 16)
@@ -110,12 +111,12 @@ impl Library {
         c.label("Action packs", r(24, 14, 198, 38), 3, WHITE, DT_LEFT);
         c.label(
             "INCLUDED WITH SIDEKEY",
-            r(24, 58, 199, 24),
+            r(24, 52, 199, 24),
             0,
             FAINT,
             DT_LEFT,
         );
-        c.label("LOCAL", r(24, 445, 193, 21), 0, FAINT, DT_LEFT);
+        c.label("LOCAL", r(24, LOCAL_LABEL, 193, 21), 0, FAINT, DT_LEFT);
         c.label(entry.title, r(260, 14, 440, 41), 4, WHITE, DT_LEFT);
         let origin = if imported {
             "Imported JSON"
@@ -178,13 +179,20 @@ impl Library {
             if n == 0 { WARNING } else { WHITE },
             DT_LEFT,
         );
-        c.label(
-            "Local shortcuts only. Logitech plug-ins require Logi Plugin Service.",
-            r(260, 505, 669, 24),
-            0,
-            FAINT,
-            DT_LEFT,
-        );
+        let note = if entry
+            .pack
+            .mouse
+            .iter()
+            .flatten()
+            .any(|c| matches!(c, Command::OpenCodex | Command::OpenChatGPT))
+        {
+            "These buttons can open an app or website. Adding a draft never opens either."
+        } else if entry.pack.app == App::ChatDesktop {
+            "Both control packs use the same desktop profile. Select individual rows to mix their shortcuts."
+        } else {
+            "Local shortcuts only. Logitech plug-ins require Logi Plugin Service."
+        };
+        c.label(note, r(260, 505, 669, 24), 0, FAINT, DT_LEFT);
         c.label(
             "Save in SideKey to activate",
             r(438, 564, 207, 36),
@@ -212,7 +220,7 @@ impl Library {
             }
             c.label(
                 self.entry(i).title,
-                r(12, 0, 188, 32),
+                r(12, 0, 188, LIST_HEIGHT),
                 if chosen { 2 } else { 1 },
                 if chosen { MINT } else { WHITE },
                 DT_LEFT,

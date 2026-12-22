@@ -6,6 +6,24 @@ Review the five mouse controls. Click a row to exclude or include an assignment.
 
 **Export checked** writes the selected shortcuts to a new JSON file. To export supported assignments from the profile you started with, select **Current mouse setup**. Only recognised commands are included. The export omits executable paths, personal labels, Smart Action steps and text, arbitrary shortcuts, key mappings, startup and device settings. It is a partial preset for sharing, separate from a profile backup.
 
+## Codex and ChatGPT
+
+The first three of the 13 built-in packs cover launching an assistant and using the [default Windows controls in the ChatGPT desktop app](https://learn.chatgpt.com/docs/app/commands).
+
+| Mouse input | Codex + ChatGPT | Codex controls | ChatGPT controls |
+| --- | --- | --- | --- |
+| Back | Open Codex | Switch to Codex (Alt + 3) | New chat (Ctrl + N) |
+| Forward | Open ChatGPT | Side chat (Ctrl + Alt + S) | Find in chat (Ctrl + F) |
+| Middle click | Keep current | Command menu (Ctrl + Shift + P) | Toggle sidebar (Ctrl + B) |
+| Wheel left | Keep current | Previous chat (Ctrl + Shift + Tab) | Previous chat (Ctrl + Shift + Tab) |
+| Wheel right | Keep current | Next chat (Ctrl + Tab) | Next chat (Ctrl + Tab) |
+
+For launch buttons across apps, choose **Codex + ChatGPT** and check that the destination is **All apps**. Uncheck either button to keep its current assignment. Once saved, the buttons request a new Codex thread or the ChatGPT home page through the installed OpenAI desktop package. If that fails, SideKey opens the corresponding official website. These two fixed actions carry no prompt, clipboard contents or project path.
+
+**Codex controls** and **ChatGPT controls** share a single desktop profile. SideKey suggests an existing profile or offers to create one from the installed desktop app. If necessary, select **Choose profile** and locate `ChatGPT.exe`. Older `app\Codex.exe` installations are eligible only when the registered package identifies that exact desktop executable. The Codex command-line tool is excluded.
+
+To combine controls, add one pack to the draft, then open **Action packs** again and select only the rows you want to replace. Review the combined draft before saving. A side chat requires Codex mode. Custom shortcuts, the active view and the installed app version can change how a command works.
+
 ## Local JSON format
 
 Each file contains one version identifier, one app category and exactly five optional commands in this order.
@@ -26,7 +44,7 @@ A null entry keeps the existing assignment. For example, this pack changes the m
 }
 ```
 
-Export any built-in preset to see its exact command identifiers. A pack may use the selected app’s built-in commands and the general-purpose command set. The decoder rejects unknown or repeated fields, unsupported commands, incompatible scopes, empty assignments, unsupported versions and files over 8 KiB. Import reads a regular local file and stages it for review. There is no extension runtime, package download, code loading, sign-in or automatic activation.
+Export any built-in preset to see its exact command identifiers. A pack may use the selected app’s built-in commands and the general-purpose command set. The `chat-desktop` category enables the desktop controls. The general commands `open-codex` and `open-chatgpt` are the only two commands that can launch an app or website. Packs cannot specify a program, URL or launch arguments. The decoder rejects unknown or repeated fields, unsupported commands, incompatible scopes, empty assignments, unsupported versions and files over 8 KiB. Import reads a regular local file and stages it for review. There is no extension runtime, package download, code loading, sign-in or automatic activation.
 
 ## Compatibility
 

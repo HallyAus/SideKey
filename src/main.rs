@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod actions;
+mod assistants;
 mod battery;
 mod battery_history;
 mod devices;

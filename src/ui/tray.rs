@@ -68,7 +68,7 @@ impl App {
             "App profiles on"
         } else if cfg.battery_history {
             "Battery history on"
-        } else if cfg.notifications {
+        } else if cfg.lock_alerts() || cfg.battery_alerts() {
             "Notifications on"
         } else {
             "No active shortcuts"
