@@ -1,0 +1,112 @@
+# SideKey
+
+SideKey is a native Windows app for the **MX Master 3S** and **MX Keys S** on a single **Logi Bolt** receiver. Remap buttons, customise thumb gestures, create shortcuts for different apps and check both batteries from the tray. The interface and HID++ controller run in one Rust executable.
+
+![SideKey showing the two supported devices with example battery levels](docs/sidekey.png)
+
+This independent project is distributed under the [MIT licence](LICENSE). It has no affiliation with Logitech. Product names identify the supported devices. The illustrations in this repository are original vector drawings.
+
+## Build and run
+
+Use 64-bit Windows, Rust with rustup, the MSVC C++ build tools and a Windows SDK with `rc.exe`. The toolchain is pinned in `rust-toolchain.toml`. Run the following in PowerShell.
+
+```powershell
+git clone https://github.com/HallyAus/SideKey.git
+Set-Location SideKey
+cargo build --release --locked -j1
+.\target\release\SideKey.exe
+```
+
+To keep using it, put the executable in a permanent folder before enabling sign-in. The app uses your existing SideKey settings if it finds them. If SideKey is already running, exit it from the tray before switching builds.
+
+## Before using the hardware controls
+
+* Start with one binding. Wake both devices and exit conflicting input managers before activating hardware buttons. Keep the physical Easy-Switch buttons available when changing channels.
+* The two supported models use a shared Bolt receiver. Direct Bluetooth device management, firmware installation and Bolt pairing are outside SideKey. See [device tools](#action-packs-and-device-tools).
+* SideKey stores profiles locally. No account, background service or embedded browser is required. Sending clipboard text, files or profiles through OneDrive is optional and requires confirmation. Hardware links can open your browser or Windows Settings. Keep exported profiles private.
+
+## Getting started
+
+1. Open **SideKey** and select the mouse or keyboard image. If only the Bolt receiver is shown, wake the device and select **Refresh**.
+2. Select a button label or key. Use the action search or choose **Custom shortcut**. **Add application** creates a profile tied to the full executable path. Profiles can change the five standard mouse inputs and Windows keyboard shortcuts. Hardware buttons, gesture directions, the ring and named routines are shared across apps.
+3. **Save changes** activates your draft. **Discard edits** returns to the saved configuration. Each direct hardware adjustment and Windows pointer change has its own confirmation. Saving a profile never applies its saved Options+ DPI or switches a paired channel.
+4. Closing the window keeps enabled shortcuts, notifications, an armed edge switch or an active pointer effect in the tray. Right-click the tray icon to pause, resume or quit. Start at sign-in is optional. It only runs a saved active configuration.
+
+## Changes in 2.1.4
+
+* Hover over the tray icon to see the shortcut state and the time of the last battery check. Right-click and choose **Check batteries** to request a fresh reading. An unavailable reading means SideKey did not get a level for that device. It never substitutes a previous percentage. The tooltip uses the last check, with no new background timer.
+* A battery check in the tray skips DPI, backlight, channel and hardware configuration queries. SideKey requests those readings when you open the relevant page.
+* If you select **Resume** during a receiver check, SideKey waits until the check finishes. Choose **Cancel resume** in the tray to keep shortcuts paused. Wait for any hardware change to finish before resuming.
+* SideKey preserves complete button reports that arrive as a read times out. When the button listener restarts, SideKey ignores actions and failures still queued by the previous listener.
+* Device tools shows when Options+ is unavailable. The other pairing and recovery links remain accessible.
+
+## Move existing assignments
+
+With Options+ still installed, the explicit `--stage-options` argument writes a new draft to %LOCALAPPDATA%\SideKey\options-import.json. It refuses to replace an existing draft. It leaves active assignments and startup preferences unchanged. Use the graphical import for interactive review.
+
+**Settings > Import Options+ mappings** previews the supported actions from the active desktop profile. It skips unsupported mappings and preserves current SideKey assignments. Review the summary, then save if wanted. Device details show saved Options+ references separately from live readings in teal. The desktop profile reader queries a narrow list of fields from the existing local database in read-only mode. It does not import vendor macros, custom text, app-specific profiles or account information.
+
+**Settings > Export** saves the draft to a new JSON file. It contains executable paths and plain text from your routines. Keep it private. **Import** accepts a validated SideKey JSON file and leaves the sign-in preference alone. Only use backups you trust. Review imported routines before saving.
+
+## Buttons and keyboard
+
+* Windows back, forward, middle click and horizontal scroll assignments apply across mice. Left and right click pass through. F1 through F11 and the six media keys use Windows shortcut registration across keyboards. Windows reserves F12. A conflicting shortcut can be refused. App profiles select their keyboard map on foreground changes.
+* **Special keys**, the thumb paddle and the top button require Bolt hardware reporting. Exit the Options+ agent before using them. A running competing agent blocks activation. If the MX Master 3S still reports thumb gestures after Options+ exits, SideKey can use that exact self-mapped thumb configuration with **Desktop gestures** without writing to the device. It also accepts the exact self-mapped MX Keys S event reports for dictation, emoji, microphone mute and capture. SideKey never changes reports it borrows. Other pre-existing diversions block activation. For neutral controls SideKey checks capabilities and requests temporary reporting only for the chosen inputs. Pause or quit to release them. If a button stops responding after a disconnect, power cycle the device and check the assignments.
+* **Gestures** supports tap, left, right, up and down. Assign Desktop gestures to a compatible button, hold it, move and release. An empty direction uses its built-in desktop action.
+* **Actions Ring + Smart Actions** opens the eight-segment ring and six named routines. Each routine can contain up to eight shortcut or plain-text steps with delays. Assign the ring or a routine from the action picker. Keep the target window and input focus steady during playback. Never put secrets into a routine. See [the action editor guide](src/actions/README.md).
+* **Spotlight** offers Highlight, Digital laser and Magnify. Select one to start. Press Escape or repeat the same command to stop. The lens draws a transient magnified view without writing images to disk.
+* **Desktop notifications** is opt-in for lock key changes and battery levels of 15% or lower. Windows can suppress notifications.
+
+## Devices and switching
+
+**Point and scroll** edits Windows pointer and wheel settings for all mice. **Mouse settings** and **Keyboard** show controls advertised by the connected devices. Available choices depend on the firmware and lighting mode. A hardware change rechecks the model and current setting, requests the selected change and reads it back. A failed readback is an uncertain result. Refresh before retrying. Options+ can reapply its own settings.
+
+**Easy-Switch** shows current and paired channels and firmware. A switch requires a verified destination and explicit confirmation. A channel number is not a computer identity. Check which computer each device has paired to that number. The combined switch requests the keyboard first and then the mouse. A partial switch is possible. Use the physical Easy-Switch buttons to return. Pause hardware button assignments before switching.
+
+**Set up edge switch** arms a single move to a chosen paired channel for up to five minutes. Start inside the desktop, hold Ctrl against the selected outer edge for about a second, then release Ctrl there. Cancel with Escape or the tray menu. The switch sends no files or clipboard contents and cannot confirm that another PC received input.
+
+## Share & sync
+
+Open **Share & sync** on each PC using SideKey 2.1 and the same personal OneDrive. No network listener or clipboard monitor runs. Windows supplies the personal sync location through OneDriveConsumer. On the first confirmed send, SideKey creates a SideKey folder there. It never selects a business tenant as a fallback.
+
+* **Clipboard** captures the current plain text when you click, up to 1 MiB in UTF-8. Confirm to send it. On receipt, confirm again before replacing the local clipboard.
+* **File** shares one selected file up to 128 MiB. Save a received copy under a new name. SideKey never opens it. Treat synced files as untrusted. CSV files are excluded.
+* **Profiles** publishes a snapshot of the current draft, including application paths and any routine text. Loading a snapshot replaces your unsaved edits and preserves local start at sign-in. Check application paths, shortcuts and Smart Actions before saving. Different snapshots stay separate. There is no automatic merge.
+* **Refresh** can fetch online-only transfers. The initial view skips online-only items. SideKey examines up to 24 recent packages and displays up to 12 complete items, four per page. Windows handles OneDrive sync. A local save cannot confirm arrival on another PC.
+
+Each transfer is a readable .skx package. A SHA-256 checksum detects corruption. It does not authenticate the sender or encrypt content. Keep passwords out of transfers. Anyone with access to this folder can read or change its contents. To retire transfers, remove the corresponding packages in OneDrive. The local tests use an isolated directory and two separate Windows processes.
+
+## Action packs and device tools
+
+**Action packs** provides ten local shortcut templates and an import and export dialog. A selected template creates a draft mapping. Save and activate it after review. See the [action pack guide](src/extensions/README.md). Vendor Marketplace packages and external plug-in code are unsupported.
+
+**Device tools** reads the firmware identifiers over Bolt. Wake either device and select **Refresh** if needed. Select a firmware card to open its release notes. The offline references checked on 22 December 2026 are [MX Master 3S 22.2.9](https://support.logi.com/hc/en-us/articles/30414245927063-Firmware-Release-Notes-MX-Master-3S) and [MX Keys S 81.2.17](https://support.logi.com/hc/en-us/articles/39066494614423-MX-Keys-S-Firmware-Release-Notes). The former addresses wheel scrolling and the latter prepares the keyboard for Enhanced Easy-Switch. These are published releases. An eligibility check for a particular device requires Options+.
+
+**Open Options+** checks the installed application's Windows signature and publisher before launching it. Use Options+ to pair a Bolt device or apply a vendor firmware update. Use Windows Bluetooth Settings for Bluetooth pairing. SideKey provides the official guides and recovery link. It never starts pairing or flashes a device itself.
+
+## Remaining differences from Options+
+
+This release targets the MX Master 3S and MX Keys S over Bolt. Direct Bluetooth management, Logitech accounts, Marketplace plug-ins, automatic Flow networking and following a physical Easy-Switch press on the other device remain outside its capabilities. Transfer and profile actions are manual and independent of the edge switch. The local routine editor supports shortcuts, text and delays. It does not execute scripts, launch arbitrary applications or expand vendor macro formats.
+
+## Storage and recovery
+
+The per-user settings file is %LOCALAPPDATA%\SideKey\settings.json. A previous version is kept beside it as settings.bak. Close SideKey before restoring a backup. If removing the app, clear Start at sign-in and save first, then exit via the tray. The installed program and its shortcut are independent of Options+. Keep your settings folder if you wish to reinstall. Changes applied directly to Windows persist until changed again.
+
+## Development and validation
+
+Run these in the SideKey folder. After the first build, the checks can use Cargo's local dependency cache.
+
+~~~powershell
+cargo fmt --all -- --check
+cargo clippy --locked --offline --release --all-targets -j1 -- -D warnings
+cargo test --locked --offline --release -j1 -- --test-threads=1
+cargo build --locked --offline --release -j1
+~~~
+
+The build renders the three SVGs in `assets/` with resvg. It does not need an Options+ installation or any external device artwork. The test suite writes view captures to `target/verification/`.
+
+The default suite uses generated input, a hidden Windows editor, real drawing surfaces and mock hardware. For optional read-only views with live device data, set SIDEKEY_LIVE_VIEW to 1 before running the ordinary suite. The release flag `--self-test` exercises native window creation and drawing without installing remaps or changing settings.
+
+Seven tests are intentionally excluded from the ordinary suite. Five perform live read-only queries. One can temporarily change mouse DPI. The other checks temporary mouse or keyboard reporting with the Options+ agent stopped. Run hardware tests individually only on a device you control. Do not run all ignored tests together. Live captures can contain device preferences and should stay private.
+
+Protocol references are listed in the [battery reader](src/battery.rs), [device controls](src/battery/hardware.rs) and [special button listener](src/special.rs). Third-party dependencies retain their own licences.

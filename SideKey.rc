@@ -1,0 +1,25 @@
+1 ICON "SideKey.ico"
+1 24 "SideKey.manifest"
+1 VERSIONINFO
+FILEVERSION 2,1,4,0
+PRODUCTVERSION 2,1,4,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "ProductName", "SideKey\0"
+            VALUE "FileDescription", "SideKey\0"
+            VALUE "ProductVersion", "2.1.4.0\0"
+            VALUE "FileVersion", "2.1.4.0\0"
+            VALUE "OriginalFilename", "SideKey.exe\0"
+            VALUE "InternalName", "SideKey\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

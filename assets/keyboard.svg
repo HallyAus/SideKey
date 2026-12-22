@@ -1,0 +1,338 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1260 384" width="1260" height="384">
+  <title>SideKey full-size graphite keyboard</title>
+  <defs>
+    <!-- Surface finishes. All geometry, including the legends, is self-contained. -->
+    <linearGradient id="shell" x2="0" y2="1">
+      <stop offset="0" stop-color="#848d93"/>
+      <stop offset="0.07" stop-color="#525b61"/>
+      <stop offset="0.38" stop-color="#414a50"/>
+      <stop offset="0.86" stop-color="#343b41"/>
+      <stop offset="1" stop-color="#444d54"/>
+    </linearGradient>
+    <linearGradient id="deck" x2="0" y2="1">
+      <stop offset="0" stop-color="#596268"/>
+      <stop offset="0.07" stop-color="#4a5257"/>
+      <stop offset="0.5" stop-color="#41494f"/>
+      <stop offset="1" stop-color="#353c41"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop offset="0" stop-color="#6b747a"/>
+      <stop offset="0.2" stop-color="#494f55"/>
+      <stop offset="0.9" stop-color="#31383e"/>
+      <stop offset="1" stop-color="#252c31"/>
+    </linearGradient>
+    <linearGradient id="surface" x2="0" y2="1">
+      <stop offset="0" stop-color="#444b50"/>
+      <stop offset="0.29" stop-color="#3e454a"/>
+      <stop offset="0.85" stop-color="#373e43"/>
+      <stop offset="1" stop-color="#42494d"/>
+    </linearGradient>
+    <radialGradient id="dish" cx=".5" cy=".48" r=".51">
+      <stop offset="0" stop-color="#282e33"/>
+      <stop offset="0.5" stop-color="#2b3136"/>
+      <stop offset="0.74" stop-color="#32383d"/>
+      <stop offset="0.92" stop-color="#555e65" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#555e65" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="led" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9ffed"/>
+      <stop offset="0.72" stop-color="#6ff4cc"/>
+      <stop offset="1" stop-color="#4bcca8"/>
+    </linearGradient>
+    <!-- Key shapes centred at their legend anchor. One key unit is 55 by 58. -->
+    <g id="cap-u">
+      <rect x="-26.5" y="-27.3" width="53" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-26.5" y="-28" width="53" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-25.3" y="-26.5" width="50.6" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-24.2" y="-26" width="48.4" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-23.2" y="-24.8" width="46.4" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.9"/>
+    </g>
+    <g id="cap-ctrl">
+      <rect x="-33.37" y="-27.3" width="66.75" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-33.37" y="-28" width="66.75" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-32.17" y="-26.5" width="64.35" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-31.07" y="-26" width="62.15" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-30.07" y="-24.8" width="60.15" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-tab">
+      <rect x="-40.25" y="-27.3" width="80.5" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-40.25" y="-28" width="80.5" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-39.05" y="-26.5" width="78.1" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-37.95" y="-26" width="75.9" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-36.95" y="-24.8" width="73.9" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-caps">
+      <rect x="-47.12" y="-27.3" width="94.25" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-47.12" y="-28" width="94.25" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-45.92" y="-26.5" width="91.85" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-44.82" y="-26" width="89.65" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-43.82" y="-24.8" width="87.65" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-double">
+      <rect x="-54" y="-27.3" width="108" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-54" y="-28" width="108" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-52.8" y="-26.5" width="105.6" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-51.7" y="-26" width="103.4" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-50.7" y="-24.8" width="101.4" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-enter">
+      <rect x="-60.87" y="-27.3" width="121.75" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-60.87" y="-28" width="121.75" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-59.67" y="-26.5" width="119.35" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-58.57" y="-26" width="117.15" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-57.57" y="-24.8" width="115.15" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-shift">
+      <rect x="-74.62" y="-27.3" width="149.25" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-74.62" y="-28" width="149.25" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-73.42" y="-26.5" width="146.85" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-72.32" y="-26" width="144.65" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-71.32" y="-24.8" width="142.65" height="46.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.62"/>
+    </g>
+    <g id="cap-space">
+      <rect x="-170.87" y="-27.3" width="341.75" height="56" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-170.87" y="-28" width="341.75" height="55.4" rx="13" fill="#13181c"/>
+      <rect x="-169.67" y="-26.5" width="339.35" height="53.1" rx="12" fill="#090d10"/>
+      <rect x="-168.57" y="-26" width="337.15" height="49.8" rx="11" fill="url(#rim)"/>
+      <rect x="-167.57" y="-24.8" width="335.15" height="46.8" rx="10" fill="url(#surface)"/>
+    </g>
+    <g id="cap-tall">
+      <rect x="-26.5" y="-56.3" width="53" height="114" rx="13" fill="#89959b" opacity=".37"/>
+      <rect x="-26.5" y="-57" width="53" height="113.4" rx="13" fill="#13181c"/>
+      <rect x="-25.3" y="-55.5" width="50.6" height="111.1" rx="12" fill="#090d10"/>
+      <rect x="-24.2" y="-55" width="48.4" height="107.8" rx="11" fill="url(#rim)"/>
+      <rect x="-23.2" y="-53.8" width="46.4" height="104.8" rx="10" fill="url(#surface)"/>
+      <rect x="-23" y="-24.6" width="46" height="46" rx="23" fill="url(#dish)" opacity="0.9"/>
+    </g>
+    <g id="cap-function">
+      <rect x="-26.5" y="-19.8" width="53" height="41" rx="10" fill="#89959b" opacity=".37"/>
+      <rect x="-26.5" y="-20.5" width="53" height="40.4" rx="10" fill="#13181c"/>
+      <rect x="-25.3" y="-19" width="50.6" height="38.1" rx="9" fill="#090d10"/>
+      <rect x="-24.2" y="-18.5" width="48.4" height="34.8" rx="8" fill="url(#rim)"/>
+      <rect x="-23.2" y="-17.3" width="46.4" height="31.8" rx="7" fill="url(#surface)"/>
+      <rect x="-23" y="-18.1" width="46" height="33" rx="16.5" fill="url(#dish)" opacity="0.9"/>
+    </g>
+    <!-- Monoline capitals and numerals, 10 by 14 units around the origin. -->
+    <path id="g0" d="M-4.5 0Q-4.5-7 0-7T4.5 0 0 7-4.5 0Z"/>
+    <path id="g1" d="M-3-4 0-7V7M-3 7H3"/>
+    <path id="g2" d="M-4-3C-4-9.5 5-8 4-3C3.5 0-2 3-4.5 7H4.5"/>
+    <path id="g3" d="M-4-6Q4.5-9 4-3.5Q4 0-.5 0C6 0 5.5 9-4 6"/>
+    <path id="g4" d="M2 7V-7L-5 3H5"/>
+    <path id="g5" d="M4-7H-3.5L-4-.5C6-6 8 10-4 6"/>
+    <path id="g6" d="M3.5-6C-1-9-4.5-5-4.5 2A4.5 4.5 0 1 0-4.5 2.5"/>
+    <path id="g7" d="M-4-7H4.5L-2.5 7"/>
+    <path id="g8" d="M0 0C-5 0-5-7 0-7S5 0 0 0C-6 0-6 7 0 7S6 0 0 0Z"/>
+    <path id="g9" d="M-3.5 6C1 9 4.5 5 4.5-2A4.5 4.5 0 1 0 4.5-2.5"/>
+    <path id="gA" d="M-5 7 0-7 5 7M-3 2H3"/>
+    <path id="gB" d="M-4.5 7V-7H.5C5.5-7 5.5 0 .5 0H-4.5M.5 0C6 0 6 7 .5 7H-4.5"/>
+    <path id="gC" d="M4.5-5C1-9.5-5-7-5-1V1C-5 7 1 9.5 4.5 5"/>
+    <path id="gD" d="M-4.5-7H-1Q5-7 5 0T-1 7H-4.5Z"/>
+    <path id="gE" d="M4.5-7H-4V7H4.5M-4 0H3"/>
+    <path id="gF" d="M4.5-7H-4V7M-4 0H3"/>
+    <path id="gG" d="M4-5C1-9-5-7-5-1V1C-5 7 1 9 4.5 5V1H.5"/>
+    <path id="gH" d="M-4.5-7V7M4.5-7V7M-4.5 0H4.5"/>
+    <path id="gI" d="M0-7V7M-2-7H2M-2 7H2"/>
+    <path id="gJ" d="M3.5-7V3C3.5 8-4 8-4 3"/>
+    <path id="gK" d="M-4.5-7V7M4.5-7-4.5 2M-1-1.5 5 7"/>
+    <path id="gL" d="M-4-7V7H4"/>
+    <path id="gM" d="M-5 7V-7L0 2 5-7V7"/>
+    <path id="gN" d="M-4.5 7V-7L4.5 7V-7"/>
+    <path id="gO" d="M-5-1Q-5-7 0-7T5-1V1Q5 7 0 7T-5 1Z"/>
+    <path id="gP" d="M-4.5 7V-7H.5C6-7 6 1 .5 1H-4.5"/>
+    <path id="gQ" d="M-5-1Q-5-7 0-7T5-1V1Q5 7 0 7T-5 1ZM1 3 5.5 7.5"/>
+    <path id="gR" d="M-4.5 7V-7H.5C6-7 6 1 .5 1H-4.5M.5 1 5 7"/>
+    <path id="gS" d="M4-5C2-9-4.5-7.5-4.5-3.5C-4.5 1 4.5-1 4.5 3.5C4.5 7.5-2 9-4.5 5"/>
+    <path id="gT" d="M-5-7H5M0-7V7"/>
+    <path id="gU" d="M-4.5-7V2Q-4.5 7 0 7T4.5 2V-7"/>
+    <path id="gV" d="M-5-7 0 7 5-7"/>
+    <path id="gW" d="M-5.5-7-3 7 0-2 3 7 5.5-7"/>
+    <path id="gX" d="M-4.5-7 4.5 7M4.5-7-4.5 7"/>
+    <path id="gY" d="M-5-7 0 1 5-7M0 1V7"/>
+    <path id="gZ" d="M-4.5-7H4.5L-4.5 7H4.5"/>
+    <!-- Paired punctuation and function symbols. -->
+    <path id="tick" d="M-4-10Q-2-13 0-10T4-10M-2 5 1 9"/>
+    <path id="minus" d="M-5-8H5M-5 9H5"/>
+    <path id="eq" d="M-5-9H5M0-14V-4M-5 7H5M-5 12H5"/>
+    <path id="sqL" d="M3-15Q-1-15-1-12T-4-9Q-1-9-1-6T3-3M3 3H-2V15H3"/>
+    <path id="sqR" d="M-3-15Q1-15 1-12T4-9Q1-9 1-6T-3-3M-3 3H2V15H-3"/>
+    <path id="slashB" d="M0-15V-4M-3 3 3 15"/>
+    <path id="colon" d="M0-13v.8M0-6v.8M0 6v.8M0 12l-1 3"/>
+    <path id="quote" d="M-2-13v4M2-13v4M0 5v5"/>
+    <path id="comma" d="M4-14-3-9 4-4M0 10l-2 5"/>
+    <path id="period" d="M-4-14 3-9-4-4M0 12v1"/>
+    <path id="slashF" d="M-4-12C-4-17 5-17 3-12Q0-9 0-8M0-5v.4M-3 15 3 3"/>
+    <path id="ex" d="M0-5V1M0 4v.3"/>
+    <path id="at" d="M3 4C-5 7-8-4 0-5C6-6 7 3 2 2V-2M2 0a2 2 0 1 1 0-.2"/>
+    <path id="hash" d="M-5-2H5M-5 2H5M-1-5-3 5M3-5 1 5"/>
+    <path id="dollar" d="M3-3C-3-6-5-1 0 0S3 6-3 3M0-6V6"/>
+    <path id="percent" d="M-4 5 4-5M-2-3a1.5 1.5 0 1 1 0-.2M3 3a1.5 1.5 0 1 1 0-.2"/>
+    <path id="caret" d="M-4 0 0-4 4 0"/>
+    <path id="amp" d="M4 5Q-5-5-1-5Q4-5-2 0C-8 4 0 9 4 0"/>
+    <path id="star" d="M0-5V5M-4-2.5 4 2.5M-4 2.5 4-2.5"/>
+    <path id="open" d="M2-5Q-3 0 2 5"/>
+    <path id="close" d="M-2-5Q3 0-2 5"/>
+    <path id="shift" d="M-9 1 0-8 9 1H4V7H-4V1Z"/>
+    <path id="enter" d="M9-6V3H-9M-4-2-9 3-4 8"/>
+    <path id="back" d="M-11 0-5-6H10V6H-5ZM-1-3 5 3M5-3-1 3"/>
+    <path id="windows" d="M-8-8H-2V-2H-8ZM2-8H8V-2H2ZM-8 2H-2V8H-8ZM2 2H8V8H2Z"/>
+    <path id="menu" d="M-7-5H7M-7 0H7M-7 5H7"/>
+    <path id="up" d="M0-8V8M-6-2 0-8 6-2"/>
+    <path id="down" d="M0 8V-8M-6 2 0 8 6 2"/>
+    <path id="left" d="M-8 0H8M-2-6-8 0-2 6"/>
+    <path id="right" d="M8 0H-8M2-6 8 0 2 6"/>
+    <path id="sun" d="M4 0a4 4 0 1 1 0-.1M0-7V-9M0 7V9M7 0H9M-7 0H-9M5 5 6 6M5-5 6-6M-5 5-6 6M-5-5-6-6"/>
+    <path id="view" d="M-10-5H3V6H-10ZM-5-9H9V2H7"/>
+    <path id="search" d="M4-2a6 6 0 1 1 0-.1M2 2 8 8"/>
+    <path id="mic" d="M-3-5a3 3 0 0 1 6 0V0a3 3 0 0 1-6 0ZM-6 0a6 6 0 0 0 12 0M0 6V9"/>
+    <path id="smile" d="M8 0a8 8 0 1 1 0-.1M-3-2v.6M3-2v.6M-3 2Q0 6 3 2"/>
+    <path id="snip" d="M-8-4V-7H-5M5-7H8V-4M8 4V7H5M-5 7H-8V4M0-3V3M-3 0H3"/>
+    <path id="bulb" d="M-3 4C-3 1-6 1-6-3A6 6 0 0 1 6-3C6 1 3 1 3 4ZM-2 8H2"/>
+    <path id="task" d="M-9-6H-2V6H-9ZM2-6H9V6H2Z"/>
+    <path id="prev" d="M-7-6V6M6-6-3 0 6 6Z"/>
+    <path id="play" d="M-8-6V6L0 0ZM4-6V6M8-6V6"/>
+    <path id="next" d="M7-6V6M-6-6 3 0-6 6Z"/>
+    <path id="camera" d="M-9-5H-4L-3-7H3L4-5H9V6H-9ZM3 0a3 3 0 1 1 0-.1"/>
+    <path id="lock" d="M-6-1H6V8H-6ZM-4-1V-5a4 4 0 0 1 8 0V-1M0 2v2"/>
+    <path id="screen" d="M-11-9H11V6H-11ZM-4 10H4M0 6V10"/>
+    <path id="calc" d="M-7-9H7V9H-7ZM-4-5H4M-4 0h.4M0 0h.4M4 0h.4M-4 5h.4M0 5h.4M4 5h.4"/>
+    <path id="mute" d="M-10-3H-6L-1-7V7L-6 3H-10ZM4-3 10 3M4 3 10-3"/>
+    <path id="soft" d="M-10-3H-6L-1-7V7L-6 3H-10ZM4-3Q7 0 4 3"/>
+    <path id="loud" d="M-10-3H-6L-1-7V7L-6 3H-10ZM4-3Q7 0 4 3M7-6Q13 0 7 6"/>
+    <path id="divide" d="M-5 0H5M0-5v.5M0 5v.5"/>
+    <path id="multiply" d="M-4-4 4 4M4-4-4 4"/>
+    <path id="subtract" d="M-5 0H5"/>
+    <path id="plus" d="M-5 0H5M0-5V5"/>
+    <path id="dot" d="M0 5v.8"/>
+  </defs>
+  <!-- Enclosure and status light -->
+  <rect x="4" y="6" width="1252" height="376" rx="36" fill="#080b0d" opacity=".5"/>
+  <rect x="4" y="3" width="1252" height="376" rx="35" fill="#171c20" stroke="#0e1115" stroke-width="2"/>
+  <rect x="4" y="2" width="1252" height="373" rx="34" fill="url(#shell)"/>
+  <rect x="5.5" y="4" width="1249" height="368" rx="33" fill="url(#deck)"/>
+  <path d="M21 31H1239" stroke="#141c23" opacity=".44"/>
+  <path d="M21 32H1239" stroke="#848e92" opacity=".5"/>
+  <rect x="1186" y="13" width="23" height="7" rx="3.5" fill="#1d2628"/>
+  <rect x="1188" y="14.5" width="19" height="4" rx="2" fill="url(#led)"/>
+  <!-- Main keys. Each use pair places one cap and its printed mark. -->
+  <g fill="none" stroke="#e1e7e7" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">
+    <g transform="translate(44.5 56)"><use xlink:href="#cap-function" stroke="none"/><g transform="translate(0 -1) scale(0.76)" stroke-width="2"><use xlink:href="#gE" x="-14"/><use xlink:href="#gS"/><use xlink:href="#gC" x="14"/></g></g>
+    <g transform="translate(99.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#sun" transform="translate(0 -7) scale(0.67)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g1" x="7"/></g></g>
+    <g transform="translate(154.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#sun" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g2" x="7"/></g></g>
+    <g transform="translate(209.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#view" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g3" x="7"/></g></g>
+    <g transform="translate(264.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#search" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g4" x="7"/></g></g>
+    <g transform="translate(319.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#mic" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g5" x="7"/></g></g>
+    <g transform="translate(374.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#smile" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g6" x="7"/></g></g>
+    <g transform="translate(429.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#snip" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g7" x="7"/></g></g>
+    <g transform="translate(484.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#bulb" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g8" x="7"/></g></g>
+    <g transform="translate(539.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#task" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#g9" x="7"/></g></g>
+    <g transform="translate(594.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#prev" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-14"/><use xlink:href="#g1"/><use xlink:href="#g0" x="14"/></g></g>
+    <g transform="translate(649.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#play" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-14"/><use xlink:href="#g1"/><use xlink:href="#g1" x="14"/></g></g>
+    <g transform="translate(704.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#next" transform="translate(0 -7) scale(0.9)"/><g transform="translate(0 7.5) scale(0.57)" stroke-width="2"><use xlink:href="#gF" x="-14"/><use xlink:href="#g1"/><use xlink:href="#g2" x="14"/></g></g>
+    <g transform="translate(759.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#camera" y="-1.5"/></g>
+    <g transform="translate(814.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#lock" y="-1.5"/></g>
+    <g transform="translate(44.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#tick" y="-1.5"/></g>
+    <g transform="translate(99.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#ex" y="-11"/><use xlink:href="#g1" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(154.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#at" y="-11"/><use xlink:href="#g2" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(209.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#hash" y="-11"/><use xlink:href="#g3" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(264.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#dollar" y="-11"/><use xlink:href="#g4" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(319.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#percent" y="-11"/><use xlink:href="#g5" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(374.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#caret" y="-11"/><use xlink:href="#g6" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(429.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#amp" y="-11"/><use xlink:href="#g7" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(484.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#star" y="-11"/><use xlink:href="#g8" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(539.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#open" y="-11"/><use xlink:href="#g9" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(594.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#close" y="-11"/><use xlink:href="#g0" transform="translate(0 8) scale(0.88)"/></g>
+    <g transform="translate(649.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#minus" y="-1.5"/></g>
+    <g transform="translate(704.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#eq" y="-1.5"/></g>
+    <g transform="translate(787 106.5)"><use xlink:href="#cap-double" stroke="none"/><use xlink:href="#back" y="-1.5"/></g>
+    <g transform="translate(58.25 164.5)"><use xlink:href="#cap-tab" stroke="none"/><g transform="translate(-6 -1) scale(0.75)" stroke-width="2"><use xlink:href="#gT" x="-14"/><use xlink:href="#gA"/><use xlink:href="#gB" x="14"/></g></g>
+    <g transform="translate(127 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gQ" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(182 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gW" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(237 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gE" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(292 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gR" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(347 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gT" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(402 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gY" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(457 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gU" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(512 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gI" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(567 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gO" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(622 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gP" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(677 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#sqL" y="-1.5"/></g>
+    <g transform="translate(732 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#sqR" y="-1.5"/></g>
+    <g transform="translate(800.75 164.5)"><use xlink:href="#cap-tab" stroke="none"/><use xlink:href="#slashB" y="-1.5"/></g>
+    <g transform="translate(65.125 222.5)"><use xlink:href="#cap-caps" stroke="none"/><g transform="translate(-8 -1) scale(0.75)" stroke-width="2"><use xlink:href="#gC" x="-21"/><use xlink:href="#gA" x="-7"/><use xlink:href="#gP" x="7"/><use xlink:href="#gS" x="21"/></g></g>
+    <g transform="translate(140.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gA" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(195.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gS" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(250.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gD" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(305.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gF" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(360.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gG" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(415.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gH" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(470.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gJ" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(525.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gK" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(580.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gL" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(635.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#colon" y="-1.5"/></g>
+    <g transform="translate(690.75 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#quote" y="-1.5"/></g>
+    <g transform="translate(780.125 222.5)"><use xlink:href="#cap-enter" stroke="none"/><use xlink:href="#enter" x="26" y="-1"/></g>
+    <g transform="translate(78.875 280.5)"><use xlink:href="#cap-enter" stroke="none"/><use xlink:href="#shift" x="-29" y="-1"/></g>
+    <g transform="translate(168.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gZ" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(223.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gX" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(278.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gC" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(333.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gV" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(388.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gB" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(443.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gN" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(498.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#gM" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(553.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#comma" y="-1.5"/></g>
+    <g transform="translate(608.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#period" y="-1.5"/></g>
+    <g transform="translate(663.25 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#slashF" y="-1.5"/></g>
+    <g transform="translate(766.375 280.5)"><use xlink:href="#cap-shift" stroke="none"/><use xlink:href="#shift" x="44" y="-1"/></g>
+    <g transform="translate(51.375 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><g transform="translate(0 -1) scale(0.72)" stroke-width="2"><use xlink:href="#gC" x="-21"/><use xlink:href="#gT" x="-7"/><use xlink:href="#gR" x="7"/><use xlink:href="#gL" x="21"/></g></g>
+    <g transform="translate(120.125 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><use xlink:href="#windows" y="-1" fill="#e1e7e7" stroke="none"/></g>
+    <g transform="translate(188.875 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><g transform="translate(0 -1) scale(0.73)" stroke-width="2"><use xlink:href="#gA" x="-14"/><use xlink:href="#gL"/><use xlink:href="#gT" x="14"/></g></g>
+    <g transform="translate(395.125 338.5)"><use xlink:href="#cap-space" stroke="none"/></g>
+    <g transform="translate(601.375 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><g transform="translate(0 -1) scale(0.73)" stroke-width="2"><use xlink:href="#gA" x="-14"/><use xlink:href="#gL"/><use xlink:href="#gT" x="14"/></g></g>
+    <g transform="translate(670.125 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><g transform="translate(0 -1) scale(0.73)" stroke-width="2"><use xlink:href="#gF" x="-7"/><use xlink:href="#gN" x="7"/></g></g>
+    <g transform="translate(738.875 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><use xlink:href="#menu" y="-1.5"/></g>
+    <g transform="translate(807.625 338.5)"><use xlink:href="#cap-ctrl" stroke="none"/><g transform="translate(0 -1) scale(0.72)" stroke-width="2"><use xlink:href="#gC" x="-21"/><use xlink:href="#gT" x="-7"/><use xlink:href="#gR" x="7"/><use xlink:href="#gL" x="21"/></g></g>
+    <!-- Device selection and navigation -->
+    <g transform="translate(877.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#screen" y="-1.5"/><use xlink:href="#g1" transform="translate(0 -3) scale(0.63)" stroke-width="2.2"/></g>
+    <g transform="translate(932.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#screen" y="-1.5"/><use xlink:href="#g2" transform="translate(0 -3) scale(0.63)" stroke-width="2.2"/></g>
+    <g transform="translate(987.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#screen" y="-1.5"/><use xlink:href="#g3" transform="translate(0 -3) scale(0.63)" stroke-width="2.2"/></g>
+    <g transform="translate(877.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -1) scale(0.7)" stroke-width="2"><use xlink:href="#gI" x="-14"/><use xlink:href="#gN"/><use xlink:href="#gS" x="14"/></g></g>
+    <g transform="translate(932.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -1) scale(0.65)" stroke-width="2"><use xlink:href="#gH" x="-21"/><use xlink:href="#gO" x="-7"/><use xlink:href="#gM" x="7"/><use xlink:href="#gE" x="21"/></g></g>
+    <g transform="translate(987.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -8) scale(0.6)" stroke-width="2"><use xlink:href="#gP" x="-7"/><use xlink:href="#gG" x="7"/></g><use xlink:href="#up" transform="translate(0 6) scale(0.67)"/></g>
+    <g transform="translate(877.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -1) scale(0.7)" stroke-width="2"><use xlink:href="#gD" x="-14"/><use xlink:href="#gE"/><use xlink:href="#gL" x="14"/></g></g>
+    <g transform="translate(932.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -1) scale(0.7)" stroke-width="2"><use xlink:href="#gE" x="-14"/><use xlink:href="#gN"/><use xlink:href="#gD" x="14"/></g></g>
+    <g transform="translate(987.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -8) scale(0.6)" stroke-width="2"><use xlink:href="#gP" x="-7"/><use xlink:href="#gG" x="7"/></g><use xlink:href="#down" transform="translate(0 6) scale(0.67)"/></g>
+    <g transform="translate(932.5 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#up" y="-1.5"/></g>
+    <g transform="translate(877.5 338.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#left" y="-1.5"/></g>
+    <g transform="translate(932.5 338.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#down" y="-1.5"/></g>
+    <g transform="translate(987.5 338.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#right" y="-1.5"/></g>
+    <!-- Media keys and numeric keypad -->
+    <g transform="translate(1050.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#calc" y="-1.5"/></g>
+    <g transform="translate(1105.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#mute" y="-1.5"/></g>
+    <g transform="translate(1160.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#soft" y="-1.5"/></g>
+    <g transform="translate(1215.5 56)"><use xlink:href="#cap-function" stroke="none"/><use xlink:href="#loud" y="-1.5"/></g>
+    <g transform="translate(1050.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><g transform="translate(0 -1) scale(0.68)" stroke-width="2"><use xlink:href="#gN" x="-14"/><use xlink:href="#gU"/><use xlink:href="#gM" x="14"/></g></g>
+    <g transform="translate(1105.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#divide" transform="translate(0 -1.5) scale(1.35)"/></g>
+    <g transform="translate(1160.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#multiply" transform="translate(0 -1.5) scale(1.35)"/></g>
+    <g transform="translate(1215.5 106.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#subtract" transform="translate(0 -1.5) scale(1.35)"/></g>
+    <g transform="translate(1050.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g7" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1105.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g8" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1160.5 164.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g9" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1050.5 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g4" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1105.5 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g5" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1160.5 222.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g6" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1050.5 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g1" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1105.5 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g2" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1160.5 280.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#g3" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1078 338.5)"><use xlink:href="#cap-double" stroke="none"/><use xlink:href="#g0" transform="translate(0 -1.5) scale(1.07)"/></g>
+    <g transform="translate(1160.5 338.5)"><use xlink:href="#cap-u" stroke="none"/><use xlink:href="#dot" transform="translate(0 -1) scale(1.7)"/></g>
+    <g transform="translate(1215.5 193.5)"><use xlink:href="#cap-tall" stroke="none"/><use xlink:href="#plus" transform="translate(0 -1) scale(1.4)"/></g>
+    <g transform="translate(1215.5 309.5)"><use xlink:href="#cap-tall" stroke="none"/><use xlink:href="#enter" y="-1.5"/></g>
+  </g>
+</svg>

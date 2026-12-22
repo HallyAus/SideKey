@@ -1,0 +1,527 @@
+use super::*;
+#[derive(Default)]
+pub(super) struct Devices {
+    pub controls: [Vec<battery::Control>; 2],
+    pub channels: [hosts::Paired; 2],
+    result: Option<Result<&'static str, String>>,
+}
+enum Request {
+    Poll,
+    Set(usize, battery::Control, i32),
+    Switch(Vec<(usize, hosts::Paired)>, u8),
+}
+
+// Only ask the receiver for the information a visible page can use.
+// In particular a tray check never needs DPI, backlight or host discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Poll {
+    Battery,
+    Details,
+    Controls,
+    Channels,
+}
+impl Poll {
+    pub(super) fn for_page(page: u32) -> Self {
+        match page {
+            DEVICE | KEYINFO => Self::Details,
+            M_HW | K_HW => Self::Controls,
+            M_SWITCH | K_SWITCH | TOOLS => Self::Channels,
+            _ => Self::Battery,
+        }
+    }
+}
+fn switch(devices: Vec<(usize, hosts::Paired)>, channel: u8) -> Result<&'static str, String> {
+    for (n, (device, seen)) in devices.into_iter().enumerate() {
+        if let Err(e) = hosts::switch(device, &seen, channel) {
+            return Err(if n == 0 {
+                format!("Switch not confirmed. Check the physical Easy-Switch key.\n{e}")
+            } else {
+                format!("The keyboard switch was sent but the mouse switch was not confirmed.\n{e}")
+            });
+        }
+    }
+    Ok("Switch requested")
+}
+impl App {
+    pub(super) unsafe fn arm_edge(&self) {
+        if self.reading.get()
+            || self.edge.borrow().is_some()
+            || !matches!(self.page.get(), M_SWITCH | K_SWITCH)
+        {
+            return;
+        }
+        if self.service.borrow().is_some() {
+            self.prompt("Pause shortcuts to release the physical buttons before switching.");
+            return;
+        }
+        let Ok(channels) = self.hardware.lock().map(|v| v.channels.clone()) else {
+            return;
+        };
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        let mut options = Vec::new();
+        for target in 0..3u8 {
+            if !channels[0].can_switch(target) {
+                continue;
+            }
+            for both in [false, true] {
+                if both && !channels[1].can_switch(target) {
+                    continue;
+                }
+                for right in [false, true] {
+                    let label = format!(
+                        "{} edge   /   {} to channel {}",
+                        if right { "Right" } else { "Left" },
+                        if both { "Both" } else { "Mouse" },
+                        target + 1
+                    );
+                    options.push((right, target, both, label));
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        options.len(),
+                        wide(&options.last().unwrap().3).as_ptr(),
+                    );
+                }
+            }
+        }
+        let mut p = POINT::default();
+        GetCursorPos(&mut p);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            p.x,
+            p.y,
+            0,
+            self.h,
+            null(),
+        );
+        DestroyMenu(menu);
+        if id < 1 {
+            return;
+        }
+        let Some((right, channel, both, title)) = options.get(id as usize - 1) else {
+            return;
+        };
+        let detail=format!("{title}\n\nEnable one switch for the next five minutes? Start inside the desktop. Hold Ctrl against the selected outer edge for one second, then release Ctrl there. Press Esc or use the tray menu to cancel.\n\nInput will leave this PC. Use the physical Easy-Switch buttons to return. The same channel number may refer to different computers. No clipboard or files will transfer.");
+        if msg(self.h, &detail, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+            return;
+        }
+        if self.service.borrow().is_some() || self.reading.get() {
+            self.prompt("Check the current channels and try again.");
+            return;
+        }
+        if SetTimer(self.h, 46, 50, None) == 0 {
+            self.prompt("Could not start the edge timer.");
+            return;
+        }
+        self.edge.replace(Some((
+            crate::edge::Edge::new(*right, *channel, *both),
+            channels,
+        )));
+        self.status.set("Edge switch ready");
+        self.invalidate()
+    }
+    pub(super) unsafe fn cancel_edge(&self) {
+        KillTimer(self.h, 46);
+        if self.edge.borrow_mut().take().is_some() {
+            self.status.set("");
+            self.invalidate()
+        }
+    }
+    pub(super) unsafe fn edge_tick(&self) {
+        use crate::edge::Outcome;
+        let mut p = POINT::default();
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let right = left
+            .saturating_add(GetSystemMetrics(SM_CXVIRTUALSCREEN))
+            .saturating_sub(1);
+        let cancel = GetCursorPos(&mut p) == 0
+            || GetAsyncKeyState(VK_ESCAPE as i32) < 0
+            || self.service.borrow().is_some()
+            || self.writing.get()
+            || IsWindowEnabled(self.h) == 0;
+        let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+        let clear = [
+            VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON,
+        ]
+        .iter()
+        .all(|v| GetAsyncKeyState(*v as i32) >= 0);
+        let outcome = self
+            .edge
+            .borrow_mut()
+            .as_mut()
+            .map(|(e, _)| e.tick(p.x, left, right, ctrl, cancel || !clear));
+        match outcome {
+            Some(Outcome::Wait) => {}
+            Some(Outcome::Switch) if !self.reading.get() && clear && !ctrl && !cancel => {
+                let state = self.edge.borrow_mut().take();
+                KillTimer(self.h, 46);
+                if let Some((edge, channels)) = state {
+                    let mut devices = Vec::new();
+                    if edge.both {
+                        devices.push((1, channels[1].clone()))
+                    }
+                    devices.push((0, channels[0].clone()));
+                    self.status.set("Switching…");
+                    self.worker(Request::Switch(devices, edge.channel));
+                }
+            }
+            _ => self.cancel_edge(),
+        }
+    }
+    pub(super) unsafe fn refresh_battery(&self) {
+        self.worker(Request::Poll)
+    }
+    unsafe fn worker(&self, req: Request) {
+        if self.reading.replace(true) {
+            return;
+        }
+        self.writing.set(!matches!(req, Request::Poll));
+        if self.writing.get() {
+            self.cancel_edge();
+            self.status.set("Working…")
+        }
+        let info = self.hardware.clone();
+        let live = self.live.clone();
+        let hwnd = self.h as usize;
+        let poll = if IsWindowVisible(self.h) != 0 && IsIconic(self.h) == 0 {
+            Poll::for_page(self.page.get())
+        } else {
+            Poll::Battery
+        };
+        let result = std::thread::Builder::new()
+            .name("SideKey receiver".into())
+            .spawn(move || {
+                let result = match req {
+                    Request::Poll => None,
+                    Request::Set(d, c, v) => {
+                        Some(battery::update(d, &c.id, c.value, v).map(|_| "Change verified"))
+                    }
+                    Request::Switch(devices, channel) => Some(switch(devices, channel)),
+                };
+                let [m, k] = battery::read().map(|v| v.unwrap_or(255) as usize);
+                let readings = if poll == Poll::Details {
+                    battery::live_settings()
+                } else {
+                    Default::default()
+                };
+                if let Ok(mut data) = live.lock() {
+                    *data = readings
+                }
+                let controls = if poll == Poll::Controls {
+                    battery::controls()
+                } else {
+                    Default::default()
+                };
+                let channels = if poll == Poll::Channels {
+                    hosts::both()
+                } else {
+                    Default::default()
+                };
+                if let Ok(mut data) = info.lock() {
+                    *data = Devices {
+                        controls,
+                        channels,
+                        result,
+                    }
+                }
+                PostMessageW(
+                    hwnd as HWND,
+                    WM_APP_BATTERY,
+                    m | (k << 8),
+                    battery::cached() as isize,
+                );
+            });
+        if result.is_err() {
+            self.reading.set(false);
+            self.writing.set(false);
+            self.prompt("Could not start the receiver worker.")
+        }
+        self.invalidate()
+    }
+    pub(super) unsafe fn finish_read(&self, levels: [Option<u8>; 2]) {
+        self.reading.set(false);
+        self.writing.set(false);
+        self.batteries.set(levels);
+        let mut checked = SYSTEMTIME::default();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut checked);
+        self.battery_time.set(Some(checked));
+        let result = self
+            .hardware
+            .lock()
+            .ok()
+            .and_then(|mut data| data.result.take());
+        match result {
+            Some(Err(e)) => {
+                self.status.set("Check device");
+                self.prompt(&e)
+            }
+            Some(Ok(s)) => self.status.set(s),
+            None => {}
+        }
+        let mut low = self.low.get();
+        let mut warnings = Vec::new();
+        for (i, v) in levels.into_iter().enumerate() {
+            if let Some(v) = v {
+                if v <= 15 && !low[i] {
+                    warnings.push(format!(
+                        "{} battery at {v}%",
+                        if i == 0 {
+                            self.mouse_name()
+                        } else {
+                            self.key_name()
+                        }
+                    ))
+                }
+                low[i] = v <= 15;
+            }
+        }
+        if !warnings.is_empty() {
+            self.notify(&warnings.join("\n"))
+        }
+        self.low.set(low);
+        if self.queued.replace(false) && !self.reading.get() {
+            self.refresh_battery()
+        }
+        if !self.reading.get() && self.resume_pending.replace(false) && self.paused.get() {
+            self.paused.set(false);
+            self.apply();
+        }
+        self.update_tip();
+        self.invalidate()
+    }
+    pub(super) unsafe fn change(&self, row: usize) {
+        if self.reading.get() || !matches!(self.page.get(), M_HW | K_HW) {
+            return;
+        }
+        let d = usize::from(self.page.get() == K_HW);
+        let Some(c) = self
+            .hardware
+            .lock()
+            .ok()
+            .and_then(|v| v.controls[d].get(row).cloned())
+        else {
+            return;
+        };
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        for (n, group) in c.choices.chunks(18).enumerate() {
+            let m = if c.choices.len() > 18 {
+                let sub = CreatePopupMenu();
+                if sub.is_null() {
+                    continue;
+                }
+                let name = format!("{}  to  {}", group[0].1, group.last().unwrap().1);
+                if AppendMenuW(menu, MF_POPUP, sub as usize, wide(&name).as_ptr()) == 0 {
+                    DestroyMenu(sub);
+                    continue;
+                }
+                sub
+            } else {
+                menu
+            };
+            for (i, (value, label)) in group.iter().enumerate() {
+                AppendMenuW(
+                    m,
+                    MF_STRING | if *value == c.value { MF_CHECKED } else { 0 },
+                    1 + n * 18 + i,
+                    wide(&label.replace('&', "&&")).as_ptr(),
+                );
+            }
+        }
+        let mut point = POINT::default();
+        GetCursorPos(&mut point);
+        let choice = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            point.x,
+            point.y,
+            0,
+            self.h,
+            null(),
+        );
+        DestroyMenu(menu);
+        if choice <= 0 {
+            return;
+        }
+        let Some(&(value, ref label)) = c.choices.get(choice as usize - 1) else {
+            return;
+        };
+        if value == c.value {
+            return;
+        }
+        let Some((_, prev)) = c.choices.iter().find(|(v, _)| *v == c.value) else {
+            return;
+        };
+        let name = if d == 0 {
+            self.mouse_name()
+        } else {
+            self.key_name()
+        };
+        if msg(self.h,&format!("Change {} on {name} from {prev} to {label} now?\n\nThis changes the device directly. Options+ may also manage this setting.",c.label),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES{
+            if self.reading.get(){self.prompt("A refresh started. Check the current value and try again.");return}
+            self.worker(Request::Set(d,c,value))
+        }
+    }
+    pub(super) unsafe fn switch_to(&self, n: u8, both: bool) {
+        if self.reading.get() || !matches!(self.page.get(), M_SWITCH | K_SWITCH) {
+            return;
+        }
+        let keyboard = self.page.get() == K_SWITCH;
+        let Ok(channels) = self.hardware.lock().map(|v| v.channels.clone()) else {
+            return;
+        };
+        let indexes = if both {
+            vec![1, 0]
+        } else {
+            vec![usize::from(keyboard)]
+        };
+        let devices: Vec<_> = indexes
+            .into_iter()
+            .map(|i| (i, channels[i].clone()))
+            .collect();
+        if devices.iter().any(|(_, p)| !p.can_switch(n)) {
+            return;
+        }
+        if self.service.borrow().is_some() {
+            self.prompt(
+                "Pause shortcuts before switching computers to release the hardware buttons.",
+            );
+            return;
+        }
+        let name = if both {
+            "both devices"
+        } else if keyboard {
+            self.key_name()
+        } else {
+            self.mouse_name()
+        };
+        if msg(self.h,&format!("Switch {name} to channel {}?\n\nInput will leave this PC. Use the physical Easy-Switch buttons to return. Check that each device is paired with the intended computer on that channel.",n+1),MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES{
+            if self.reading.get(){self.prompt("A refresh started. Check the channels and try again.");return}
+            self.worker(Request::Switch(devices,n))
+        }
+    }
+    pub(super) unsafe fn notify(&self, text: &str) {
+        if self.paused.get() || !self.tray.get() || !self.saved.borrow().notifications {
+            return;
+        }
+        let mut n = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as _,
+            hWnd: self.h,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
+            ..Default::default()
+        };
+        for (dest, ch) in n.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+            *dest = ch
+        }
+        n.szInfoTitle[..7].copy_from_slice(&wide("SideKey")[..7]);
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
+    pub(super) unsafe fn locks(&self, send: bool) {
+        let now = [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL].map(|v| GetKeyState(v as i32) & 1 != 0);
+        let old = self.locks.replace(now);
+        if send && old != now {
+            let text = ["Caps Lock", "Num Lock", "Scroll Lock"]
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| old[*i] != now[*i])
+                .map(|(i, s)| format!("{s} {}", if now[i] { "on" } else { "off" }))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.notify(&text)
+        }
+    }
+    pub(super) unsafe fn route(&self, b: Binding, target: HWND) {
+        if self.paused.get()
+            || target.is_null()
+            || GetForegroundWindow() != target
+            || target == self.h
+            || !b.valid(3)
+        {
+            return;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(target, &mut pid);
+        if pid == 0 || pid == windows_sys::Win32::System::Threading::GetCurrentProcessId() {
+            return;
+        }
+        let ok = match b.action {
+            42..=48 => {
+                let cfg = self.saved.borrow().actions.clone();
+                actions::trigger(self.h, &cfg, b.action, target);
+                true
+            }
+            49..=51 => spotlight::toggle(b.action),
+            _ => input::emit(b, target as usize),
+        };
+        if !ok {
+            self.status.set("Shortcut blocked");
+            self.invalidate()
+        }
+    }
+    pub(super) unsafe fn foreground(&self) {
+        if self.paused.get() || self.watch.borrow().is_none() {
+            return;
+        }
+        let keys = profiles::current(&self.saved.borrow(), GetForegroundWindow());
+        if self.keymap.get() == Some(keys) {
+            return;
+        }
+        self.shortcuts.borrow_mut().take();
+        self.keymap.set(None);
+        match keyboard::Shortcuts::start(&keys, self.h) {
+            Ok(s) => {
+                self.shortcuts.replace(s);
+                self.keymap.set(Some(keys));
+                if self.status.get() == "Key conflict" {
+                    self.status.set("");
+                    self.invalidate()
+                }
+            }
+            Err(_) => {
+                self.status.set("Key conflict");
+                self.notify("A key in this app profile is already in use. Keyboard mappings have stopped for this app.");
+                self.invalidate()
+            }
+        }
+        self.update_tip();
+    }
+    pub(super) unsafe fn backup(&self, write: bool) {
+        let Some(p) = profiles::choose(self.h, write) else {
+            return;
+        };
+        if p == self.path {
+            self.prompt("Choose a separate file for the backup.");
+            return;
+        }
+        let cfg = self.edit.borrow().clone();
+        if write {
+            match profiles::export(&p, &cfg) {
+                Ok(()) => self.status.set("Backup saved"),
+                Err(e) => self.prompt(&e),
+            }
+        } else {
+            match profiles::import(&p, &cfg) {
+                Ok(new) => {
+                    let hint = if new.special.active() {
+                        "\nThis backup includes physical button mappings."
+                    } else {
+                        ""
+                    };
+                    if msg(self.h,&format!("Load {} profiles into the editor? This replaces any unsaved work. Only import trusted backups. Review shortcuts and Smart Actions before saving.{hint}\n\nYour sign-in preference will stay unchanged.",new.profiles.len()),MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES{
+                        self.edit.replace(new);self.refresh(0);
+                    }
+                }
+                Err(e) => self.prompt(&e),
+            }
+        }
+        self.invalidate()
+    }
+}
