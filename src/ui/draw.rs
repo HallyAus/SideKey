@@ -1,4 +1,5 @@
 use super::*;
+mod dashboard;
 const fn rgb(hex: u32) -> u32 {
     (hex & 255) << 16 | hex & 0xff00 | hex >> 16
 }
@@ -195,9 +196,10 @@ impl Canvas<'_> {
             art::put(self.dc, art, rect);
             self.battery(i, x, 380);
         }
-        self.btn(SHARING, "⇄    SHARE & SYNC", r(205, 447, 188, 37), 2);
-        self.btn(PACKS, "▦    ACTION PACKS", r(409, 447, 188, 37), 2);
-        self.btn(TOOLS, "⚙    DEVICE TOOLS", r(613, 447, 188, 37), 2);
+        self.btn(INSIGHTS, "▥   BATTERY & PRIVACY", r(98, 447, 210, 37), 2);
+        self.btn(SHARING, "⇄   SHARE & SYNC", r(324, 447, 186, 37), 2);
+        self.btn(PACKS, "▦   ACTION PACKS", r(526, 447, 186, 37), 2);
+        self.btn(TOOLS, "⚙   DEVICE TOOLS", r(728, 447, 186, 37), 2);
         self.footer();
     }
     unsafe fn footer(&self) {
@@ -241,7 +243,12 @@ impl Canvas<'_> {
             self.btn(SAVE, "SAVE CHANGES", r(815, 503, 159, 36), 1);
         }
         if matches!(p, MOUSE | KEYS | GESTURES | SPECIAL_KEYS) {
-            self.btn(RESET, "Reset defaults", r(677, 504, 121, 34), 0);
+            let reset = if p == GESTURES && a.index.get() != 0 {
+                "Use All apps"
+            } else {
+                "Reset defaults"
+            };
+            self.btn(RESET, reset, r(677, 504, 121, 34), 0);
         }
     }
     unsafe fn nav(&self) {
@@ -254,6 +261,8 @@ impl Canvas<'_> {
         let kb = matches!(p, KEYS | KEYINFO | SPECIAL_KEYS | K_HW | K_SWITCH);
         let title = if p == SHARING {
             "Share & sync"
+        } else if p == INSIGHTS {
+            "Battery & privacy"
         } else if p == TOOLS {
             "Device tools"
         } else if p == PRESENT {
@@ -266,7 +275,7 @@ impl Canvas<'_> {
             a.mouse_name()
         };
         self.text(title, 3, WHITE, r(56, 7, 315, 45), DT_LEFT);
-        if matches!(p, MOUSE | KEYS) {
+        if matches!(p, MOUSE | KEYS | GESTURES) {
             let mut x = if a.slot.get().is_some() { 660 } else { 995 };
             self.btn(ADD, "＋   ADD APPLICATION", r(x - 174, 13, 170, 32), 0);
             x -= 178;
@@ -283,7 +292,7 @@ impl Canvas<'_> {
                 self.btn(REMOVE, "Remove profile", r(x - 143, 51, 128, 26), 2);
             }
         }
-        if matches!(p, SETTINGS | PRESENT | SHARING | TOOLS) || a.slot.get().is_some() {
+        if matches!(p, SETTINGS | PRESENT | SHARING | TOOLS | INSIGHTS) || a.slot.get().is_some() {
             return;
         }
         let menu: &[(u32, &str, &str)] = if kb {
@@ -564,6 +573,11 @@ impl Canvas<'_> {
 
     unsafe fn gestures(&self) {
         let a = self.app;
+        let local = a.index.get() != 0;
+        let gestures = {
+            let edit = a.edit.borrow();
+            edit.profiles[a.index.get()].effective_gestures(&edit.gestures)
+        };
         let open = a.slot.get().is_some();
         let x = if open { 337 } else { 563 };
         let r = |l, y, w, h| self.rect(x + l, y, w, h);
@@ -575,7 +589,11 @@ impl Canvas<'_> {
             DT_CENTER,
         );
         self.text(
-            "Choose Desktop gestures for a mouse button, then customise each direction.",
+            if local {
+                "Customise this app. Unassigned directions follow All apps."
+            } else {
+                "Choose Desktop gestures for a mouse button, then customise each direction."
+            },
             0,
             FAINT,
             r(-307, 119, 614, 26),
@@ -597,16 +615,18 @@ impl Canvas<'_> {
         ];
         for (i, (l, y, title)) in steps.into_iter().enumerate() {
             let id = ROW + i as u32;
-            let mut b = a.binding(i);
-            if b.action == 0 {
-                b = Binding::preset(DIRECTIONS[i]);
-            }
+            let b = gesture_action(&gestures, i);
+            let caption = if local && a.binding(i).action == 0 {
+                format!("{title}  ·  All apps")
+            } else {
+                title.to_owned()
+            };
             let bounds = r(l - 83, y, 166, 65);
             self.target(id, bounds);
             let active = a.slot.get() == Some(i) || a.hover.get() == id;
             self.round(bounds, 7, if active { MINT } else { BLACK });
             self.text(
-                title,
+                &caption,
                 0,
                 if active { BLACK } else { FAINT },
                 r(l - 80, y + 4, 160, 23),
@@ -1378,6 +1398,7 @@ impl App {
                 PRESENT => c.presentation(),
                 SHARING => c.sharing(),
                 TOOLS => c.device_tools(),
+                INSIGHTS => c.dashboard(),
                 _ => c.settings(),
             }
             if self.slot.get().is_some() {

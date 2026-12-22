@@ -1,5 +1,17 @@
 use super::*;
 
+fn required(inputs: &special::Special) -> [bool; 2] {
+    [
+        inputs.thumb.action != 0 || inputs.top.action != 0,
+        inputs.keys.iter().any(|key| key.action != 0),
+    ]
+}
+
+pub(super) fn ready(inputs: &special::Special, online: [bool; 2]) -> bool {
+    let [mouse, keys] = required(inputs);
+    (mouse || keys) && (!mouse || online[0]) && (!keys || online[1])
+}
+
 fn tip_text(state: &str, levels: [Option<u8>; 2], checked: Option<SYSTEMTIME>) -> String {
     let mut text = format!("SideKey • {state}");
     if let Some(t) = checked {
@@ -18,7 +30,7 @@ fn tip_text(state: &str, levels: [Option<u8>; 2], checked: Option<SYSTEMTIME>) -
 }
 
 impl App {
-    fn tray_state(&self) -> &'static str {
+    pub(super) fn tray_state(&self) -> &'static str {
         if self.resume_pending.get() {
             return "Waiting to resume";
         }
@@ -26,6 +38,16 @@ impl App {
             return "Paused";
         }
         let cfg = self.saved.borrow();
+        let needs = required(&cfg.special);
+        if let Some(s) = self.service.borrow().as_ref() {
+            let online = s.online();
+            match [needs[0] && !online[0], needs[1] && !online[1]] {
+                [true, true] => return "Waiting for devices",
+                [true, false] => return "Waiting for mouse",
+                [false, true] => return "Waiting for keyboard",
+                _ => {}
+            }
+        }
         if cfg.special.active()
             && !self
                 .service
@@ -37,12 +59,15 @@ impl App {
         } else if self.watch.borrow().is_some() && self.keymap.get().is_none() {
             "Key conflict"
         } else if self.service.borrow().is_some()
+            || self.precision.borrow().is_some()
             || self.hooks.borrow().is_some()
             || self.shortcuts.borrow().is_some()
         {
             "Shortcuts on"
         } else if self.watch.borrow().is_some() {
             "App profiles on"
+        } else if cfg.battery_history {
+            "Battery history on"
         } else if cfg.notifications {
             "Notifications on"
         } else {
@@ -79,6 +104,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_requires_every_requested_device() {
+        let mut inputs = special::Special::default();
+        assert!(!ready(&inputs, [true, true]));
+        inputs.thumb.action = 1;
+        assert!(ready(&inputs, [true, false]));
+        inputs.keys[0].action = 1;
+        assert!(!ready(&inputs, [true, false]));
+        assert!(!ready(&inputs, [false, true]));
+        assert!(ready(&inputs, [true, true]));
+        inputs.thumb.action = 0;
+        assert!(ready(&inputs, [false, true]));
+    }
 
     #[test]
     fn tip_distinguishes_an_unchecked_device_from_an_unavailable_one() {

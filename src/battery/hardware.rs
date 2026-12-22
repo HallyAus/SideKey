@@ -89,6 +89,143 @@ pub fn update(device: usize, id: &str, expected: i32, desired: i32) -> Result<()
     })
 }
 
+// A temporary DPI override stays on the same exclusive receiver session.
+// If another controller has changed anything relevant, never overwrite it.
+fn precision_value(state: &State) -> Option<(i32, i32)> {
+    let row = state.rows.first()?;
+    if row.id != "dpi" || state.data[1..3] == [0, 0] {
+        return None;
+    }
+    let lower = row
+        .choices
+        .iter()
+        .map(|v| v.0)
+        .filter(|v| *v < row.value)
+        .min_by_key(|v| (v - row.value / 2).unsigned_abs())?;
+    Some((row.value, lower))
+}
+
+fn same_sensor(before: &State, now: &State) -> bool {
+    before.feature == now.feature
+        && before.data[0] == now.data[0]
+        && before.data[3..5] == now.data[3..5]
+        && before
+            .rows
+            .first()
+            .zip(now.rows.first())
+            .is_some_and(|(a, b)| a.choices == b.choices && b.id == "dpi")
+}
+
+pub fn precision(
+    held: impl std::ops::Fn() -> bool,
+    changed: impl FnOnce(i32),
+    remember: impl FnOnce(i32) -> Result<()>,
+    clear: impl FnOnce() -> Result<()>,
+) -> Result<Option<i32>> {
+    with_device(0, |s| {
+        if !held() {
+            return Ok(None);
+        }
+        let before = snapshot(s, Dpi)?;
+        let (original, lower) = precision_value(&before)
+            .ok_or("Choose an explicit DPI above the minimum in Mouse settings first.")?;
+        let (func, args) = before.change("dpi", original, lower)?;
+        if !held() {
+            return Ok(None);
+        }
+        // Save the baseline before any write. A crash or a failed readback
+        // leaves it available to the user on the next precision request.
+        remember(original)?;
+        let prepared = s.configure(before.feature, func, &args, |s| {
+            let fresh = snapshot(s, Dpi)?;
+            if !same_sensor(&before, &fresh)
+                || fresh.data[..5] != before.data[..5]
+                || fresh.change("dpi", original, lower)? != (func, args.clone())
+            {
+                return Err(STALE.into());
+            }
+            if !held() {
+                return Err("Precision hold ended before activation.".into());
+            }
+            Ok(())
+        });
+        if let Err(e) = prepared {
+            // configure returns Err only before the first write attempt.
+            clear()?;
+            return Err(e);
+        }
+        // A lost acknowledgement is not proof of failure. Always read back
+        // and attempt recovery, even if the key was released during the write.
+        let mut confirmed = false;
+        if let Ok(current) = snapshot(s, Dpi) {
+            if same_sensor(&before, &current)
+                && current.has("dpi", lower)
+                && current.data[1..3] != [0, 0]
+            {
+                confirmed = true;
+                changed(lower);
+                let start = std::time::Instant::now();
+                while held() && start.elapsed() < std::time::Duration::from_secs(30) {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+        s.reserve_restore_time();
+        let recovery = format!(
+            "Check Mouse settings. SideKey could not verify restoration to {original} DPI."
+        );
+        let read = |s: &mut Session<'_>| (0..3).find_map(|_| snapshot(s, Dpi).ok());
+        let current = read(s).ok_or_else(|| recovery.clone())?;
+        if !same_sensor(&before, &current) || current.data[1..3] == [0, 0] {
+            return Err(recovery);
+        }
+        if current.has("dpi", lower) {
+            send_change(s, &current, Dpi, "dpi", lower, original).map_err(|_| recovery.clone())?;
+            let after = read(s).ok_or_else(|| recovery.clone())?;
+            if !same_sensor(&before, &after) || before.data[..5] != after.data[..5] {
+                return Err(recovery);
+            }
+        } else if !current.has("dpi", original) {
+            return Err("DPI changed externally. SideKey left the new value alone.".into());
+        }
+        clear()?;
+        if confirmed {
+            Ok(Some(original))
+        } else {
+            Err(format!(
+                "Precision mode was not confirmed. Mouse is at {original} DPI."
+            ))
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn precision_requires_explicit_supported_dpi_and_matching_sensor() {
+    fn fixture(value: i32) -> State {
+        let mut s = State::new(0x2201, [0; 16]);
+        s.data[1..3].copy_from_slice(&(value as u16).to_be_bytes());
+        s.add(
+            "dpi",
+            "DPI",
+            value,
+            [400, 600, 800, 1200].map(|v| (v, v.to_string())).to_vec(),
+        );
+        s
+    }
+    let a = fixture(1200);
+    assert_eq!(precision_value(&a), Some((1200, 600)));
+    assert_eq!(precision_value(&fixture(400)), None);
+    let mut b = fixture(600);
+    assert!(same_sensor(&a, &b));
+    b.data[4] = 42;
+    assert!(!same_sensor(&a, &b));
+    b.data[1..3].fill(0);
+    assert_eq!(precision_value(&b), None);
+    b.rows[0].choices.pop();
+    assert!(!same_sensor(&fixture(600), &b));
+}
+
 fn send_change(
     s: &mut Session<'_>,
     state: &State,

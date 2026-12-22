@@ -30,6 +30,21 @@ struct Runtime {
     current: Buttons,
     router: Router,
 }
+impl Runtime {
+    fn select_profile(&mut self, window: usize, path: Option<&str>) {
+        self.pending.clear();
+        self.router.cancel();
+        self.target = window;
+        if let Some(path) = path {
+            let profile = self.config.resolve(path);
+            self.current = profile.buttons;
+            self.router.gestures = profile.effective_gestures(&self.config.gestures);
+        } else {
+            self.current = Buttons::default();
+            self.router.gestures = Buttons::default();
+        }
+    }
+}
 thread_local! {static ACTIVE:RefCell<Option<Runtime>>=const{RefCell::new(None)};}
 fn decode(msg: u32, data: u32) -> Option<Event> {
     match msg {
@@ -52,39 +67,24 @@ fn decode(msg: u32, data: u32) -> Option<Event> {
     }
 }
 unsafe fn foreground(window: HWND) {
-    let mut pid = 0;
-    GetWindowThreadProcessId(window, &mut pid);
     // Store only the currently selected bindings. No paths or titles from
     // foreground changes are written to disk.
-    let eligible = pid != 0 && pid != GetCurrentProcessId();
     let profiles = ACTIVE.with(|s| {
         s.borrow()
             .as_ref()
             .is_some_and(|s| s.config.profiles.len() > 1)
     });
-    let mut path = String::new();
-    if profiles && eligible {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !handle.is_null() {
-            let mut buf = vec![0u16; 32768];
-            let mut len = buf.len() as u32;
-            if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0 {
-                path = String::from_utf16_lossy(&buf[..len as usize]);
-            }
-            CloseHandle(handle);
-        }
-    }
+    let path = if profiles {
+        crate::profiles::executable(window)
+    } else {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
+        (pid != 0 && pid != GetCurrentProcessId()).then(String::new)
+    };
     ACTIVE.with(|s| {
         if let Ok(mut a) = s.try_borrow_mut() {
             if let Some(r) = a.as_mut() {
-                r.pending.clear();
-                r.router.cancel();
-                r.target = window as usize;
-                r.current = if !eligible || (profiles && path.is_empty()) {
-                    Buttons::default()
-                } else {
-                    r.config.resolve(&path)
-                };
+                r.select_profile(window as usize, path.as_deref());
             }
         }
     });
@@ -256,8 +256,6 @@ impl Hooks {
                 let mut m = MSG::default();
                 PeekMessageW(&mut m, null_mut(), 0, 0, PM_NOREMOVE);
                 ACTIVE.with(|s| {
-                    let mut router = Router::default();
-                    router.gestures = config.gestures;
                     s.replace(Some(Runtime {
                         window,
                         stopped: quit.clone(),
@@ -265,7 +263,7 @@ impl Hooks {
                         config,
                         target: 0,
                         current: Buttons::default(),
-                        router,
+                        router: Router::default(),
                     }))
                 });
                 let focus = SetWinEventHook(
@@ -353,6 +351,41 @@ impl Drop for Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standard_mouse_gestures_switch_together_with_buttons_and_cancel_on_refocus() {
+        let mut config = Config::default();
+        config.profiles[0].buttons[2] = Binding::preset(GESTURE);
+        config.gestures[1] = Binding::preset(5);
+        let index = config.add_app(r"C:\Apps\Demo.exe".into()).unwrap();
+        config.set_gesture(index, 1, Binding::preset(6));
+        let mut rt = Runtime {
+            window: 1,
+            stopped: Arc::new(AtomicBool::new(false)),
+            pending: VecDeque::new(),
+            config,
+            target: 0,
+            current: Buttons::default(),
+            router: Router::default(),
+        };
+        let event =
+            |rt: &mut Runtime, event, x| rt.router.event(event, &rt.current, (x, 0), rt.target, 0);
+        rt.select_profile(2, Some(r"c:\APPS\Demo.exe"));
+        assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
+        assert_eq!(
+            event(&mut rt, Event::Up(2), -48),
+            Decision::Send(Binding::preset(6), 1)
+        );
+        assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
+        rt.select_profile(3, Some(r"C:\Other\Demo.exe"));
+        assert_eq!(event(&mut rt, Event::Up(2), -48), Decision::Consume);
+        assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
+        assert_eq!(
+            event(&mut rt, Event::Up(2), -48),
+            Decision::Send(Binding::preset(5), 1)
+        );
+        rt.select_profile(4, None);
+        assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Pass);
+    }
     #[test]
     fn native_hook_starts_and_exits_in_passthrough_test_mode() {
         let mut config = Config::default();

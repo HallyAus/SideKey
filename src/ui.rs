@@ -26,6 +26,9 @@ use crate::{actions, battery, hosts, keyboard, pointer, profiles, special, spotl
 mod art;
 mod draw;
 mod features;
+mod indicator;
+mod insights;
+mod precision;
 mod transfer;
 mod tray;
 const SHARING: u32 = 180;
@@ -41,6 +44,12 @@ const OLDER: u32 = 194;
 const NEWER: u32 = 195;
 const TRANSFER_DONE: u32 = WM_APP + 61;
 const ACTIVE_INPUT: u32 = WM_APP + 62;
+const TRAFFIC_DONE: u32 = WM_APP + 74;
+const INSIGHTS: u32 = 211;
+const HISTORY: u32 = 212;
+const PRECISION: u32 = 213;
+const INDICATORS: u32 = 214;
+const STATS_REFRESH: u32 = 215;
 const W: i32 = 1012;
 const H: i32 = 558;
 const HOME: u32 = 1;
@@ -103,6 +112,11 @@ unsafe fn msg(h: HWND, s: &str, style: u32) -> i32 {
 }
 type HardwareViews = [Vec<(String, String)>; 2];
 struct App {
+    insights: insights::Insights,
+    precision: RefCell<Option<precision::Precision>>,
+    indicator: Cell<HWND>,
+    mic_pending: Cell<bool>,
+    active_name: RefCell<Option<String>>,
     board: transfer::Board,
     hardware: std::sync::Arc<std::sync::Mutex<features::Devices>>,
     queued: Cell<bool>,
@@ -298,6 +312,10 @@ impl App {
                     && self.slot.get().is_some_and(|s| s < 3 || matches!(s, 5 | 6)))
                 && (label.to_lowercase().contains(&q)
                     || name.to_lowercase().contains(&q)
+                    || (i == 0
+                        && self.page.get() == GESTURES
+                        && self.index.get() != 0
+                        && "use all apps inherit".contains(&q))
                     || ((43..=48).contains(&i)
                         && cfg
                             .actions
@@ -308,7 +326,9 @@ impl App {
         order
     }
     fn label(&self, b: Binding) -> String {
-        if (43..=48).contains(&b.action) || b.action == CUSTOM {
+        if self.page.get() == GESTURES && self.index.get() != 0 && b.action == 0 {
+            "Use All apps".into()
+        } else if (43..=48).contains(&b.action) || b.action == CUSTOM {
             self.edit.borrow().actions.title(b)
         } else {
             ACTIONS[b.action as usize].0.into()
@@ -327,7 +347,11 @@ impl App {
                 edit.special.top
             }
         } else if self.page.get() == GESTURES {
-            edit.gestures[i]
+            if self.index.get() == 0 {
+                edit.gestures[i]
+            } else {
+                edit.profiles[self.index.get()].gestures.unwrap_or_default()[i]
+            }
         } else {
             edit.profiles[self.index.get()].buttons[i]
         }
@@ -366,6 +390,9 @@ impl App {
         }
         self.page.set(p);
         self.status.set("");
+        if p == INSIGHTS && !cfg!(test) && !self.path.as_os_str().is_empty() {
+            self.read_insights()
+        }
         if p == TOOLS {
             self.options_available.set(crate::maintenance::installed());
         }
@@ -425,7 +452,7 @@ impl App {
                 return;
             }
             if self.page.get() == GESTURES {
-                self.edit.borrow_mut().gestures[i] = b;
+                self.edit.borrow_mut().set_gesture(self.index.get(), i, b);
             } else {
                 self.edit.borrow_mut().profiles[self.index.get()].buttons[i] = b;
             }
@@ -434,6 +461,9 @@ impl App {
         self.drawer(None);
     }
     unsafe fn stop(&self) -> Result<(), String> {
+        self.dismiss();
+        self.active_name.take();
+        let dpi = self.precision.take().map(|mut p| p.finish()).transpose();
         self.cancel_edge();
         actions::cancel();
         spotlight::cancel();
@@ -442,9 +472,9 @@ impl App {
         self.watch.borrow_mut().take();
         self.shortcuts.borrow_mut().take();
         self.keymap.set(None);
-        if let Some(service) = self.service.borrow_mut().take() {
-            service.stop()?
-        }
+        let buttons = self.service.take().map(special::Service::stop).transpose();
+        dpi?;
+        buttons?;
         Ok(())
     }
     unsafe fn activate(&self, cfg: &Config) -> Result<(), String> {
@@ -455,6 +485,10 @@ impl App {
         let watch = profiles::Watch::start(cfg, self.h)?;
         let map = profiles::current(cfg, GetForegroundWindow());
         let keys = keyboard::Shortcuts::start(&map, self.h)?;
+        let precision = cfg
+            .precision
+            .then(|| precision::Precision::register(self.h))
+            .transpose()?;
         let hooks = input::Hooks::start(cfg, self.h)?;
         let service = special::Service::start_with_gestures(&cfg.special, cfg.gestures, self.h)?;
         self.watch.replace(watch);
@@ -462,6 +496,7 @@ impl App {
         self.shortcuts.replace(keys);
         self.hooks.replace(hooks);
         self.service.replace(service);
+        self.precision.replace(precision);
         if cfg.notifications {
             self.locks(false);
             self.low.set([false; 2]);
@@ -480,6 +515,10 @@ impl App {
         self.invalidate()
     }
     unsafe fn commit(&self) -> bool {
+        if self.holding_dpi() {
+            self.prompt("Release Ctrl + Alt + P and wait for your DPI to return before saving.");
+            return false;
+        }
         let cfg = self.edit.borrow().clone();
         if !cfg.check() {
             self.prompt(if cfg.output_conflict(){"A mouse, gesture or special key sends a key that has its own assignment. Remove one of the assignments before saving."}else{"Check the shortcuts and Smart Actions before saving. A key sent by an action cannot trigger another assigned key."});
@@ -505,8 +544,16 @@ impl App {
         let result = crate::model::save(&self.path, &self.source.borrow(), &cfg);
         match result {
             Ok(raw) => {
+                let enable_history = cfg.battery_history && !self.saved.borrow().battery_history;
                 self.source.replace(Some(raw));
                 self.saved.replace(cfg);
+                if enable_history && !self.paused.get() && !cfg!(test) {
+                    if self.reading.get() {
+                        self.queued.set(true);
+                    } else {
+                        self.refresh_battery();
+                    }
+                }
                 self.update_tip();
                 self.status.set("Saved");
                 SetTimer(self.h, 43, 2500, None);
@@ -562,7 +609,11 @@ impl App {
     unsafe fn command(&self, id: u32, _code: u32) {
         let page = self.page.get();
         match id {
-            HOME..=SETTINGS | SPECIAL_KEYS..=K_SWITCH | PRESENT | SHARING | TOOLS => self.page(id),
+            HOME..=SETTINGS | SPECIAL_KEYS..=K_SWITCH | PRESENT | SHARING | TOOLS | INSIGHTS => {
+                self.page(id)
+            }
+            STATS_REFRESH if page == INSIGHTS => self.read_insights(),
+            HISTORY | PRECISION | INDICATORS if page == INSIGHTS => self.insight_setting(id),
             SEND_TEXT..=SYNC_REFRESH | ITEM..=NEWER => self.transfer(id),
             201..=208 => self.device_tool(id),
             PACKS => {
@@ -614,7 +665,12 @@ impl App {
             }
             UPDATE..=87 => self.change((id - UPDATE) as usize),
             SWITCH..=92 | 100..=102 => self.switch_to((id % 10) as u8, id >= 100),
-            REFRESH => self.refresh_battery(),
+            REFRESH => {
+                if !self.reading.get() {
+                    self.insights.show_battery.set(true);
+                }
+                self.refresh_battery();
+            }
             BACK => {
                 if self.slot.get().is_some() {
                     self.drawer(None)
@@ -631,7 +687,11 @@ impl App {
             }
             RESET => {
                 if page == GESTURES {
-                    self.edit.borrow_mut().gestures = Default::default();
+                    if self.index.get() == 0 {
+                        self.edit.borrow_mut().gestures = Default::default();
+                    } else {
+                        self.edit.borrow_mut().profiles[self.index.get()].gestures = None;
+                    }
                 } else if page == KEYS {
                     if self.index.get() == 0 {
                         self.edit.borrow_mut().keyboard = Default::default()
@@ -875,7 +935,13 @@ impl App {
             return;
         }
         AppendMenuW(menu, MF_STRING, OPEN as usize, w!("Open SideKey"));
-        let checking = self.reading.get();
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            INSIGHTS as usize,
+            w!("Battery and privacy…"),
+        );
+        let checking = self.reading.get() || self.holding_dpi();
         AppendMenuW(
             menu,
             MF_STRING | if checking { MF_GRAYED } else { 0 },
@@ -928,6 +994,10 @@ impl App {
         DestroyMenu(menu);
         PostMessageW(self.h, WM_NULL, 0, 0);
         if id > 0 {
+            if id as u32 == INSIGHTS {
+                ShowWindow(self.h, SW_RESTORE);
+                SetForegroundWindow(self.h);
+            }
             self.command(id as u32, 0)
         }
     }
@@ -946,6 +1016,64 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             app.wheel.set(0);
             app.invalidate();
         }
+        WM_HOTKEY if a == precision::ID as usize => app.precision_start(),
+        precision::LOWERED | precision::DONE => app.precision_event(m, a, b),
+        WM_TIMER if a == precision::REAP => app.reap_precision(),
+        indicator::MIC => app.mic_done(a),
+        WM_TIMER if a == indicator::TIMER => app.dismiss(),
+        TRAFFIC_DONE => {
+            app.insights.busy.set(false);
+            app.invalidate();
+        }
+        WM_QUERYENDSESSION | WM_ENDSESSION | WM_POWERBROADCAST
+            if m != WM_POWERBROADCAST || a as u32 == PBT_APMSUSPEND =>
+        {
+            if m == WM_POWERBROADCAST {
+                app.insights.suspending.set(true);
+            } else {
+                app.insights
+                    .ending_session
+                    .set(m == WM_QUERYENDSESSION || a != 0);
+                if m == WM_ENDSESSION && a == 0 {
+                    return 0;
+                }
+            }
+            let outcome = app
+                .precision
+                .borrow_mut()
+                .as_mut()
+                .map(precision::Precision::finish);
+            if let Some(Err(e)) = outcome {
+                app.status.set("Check DPI");
+                app.notify(&e);
+            }
+            return isize::from(m != WM_ENDSESSION);
+        }
+        WM_POWERBROADCAST
+            if matches!(
+                a as u32,
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND
+            ) =>
+        {
+            let was_suspended = app.insights.suspending.replace(false);
+            if !was_suspended && a as u32 == PBT_APMRESUMESUSPEND {
+                return 1;
+            }
+            if !app.paused.get() {
+                if let Some(s) = app.service.borrow().as_ref() {
+                    s.wake();
+                }
+                app.update_tip();
+                app.invalidate();
+            }
+            return 1;
+        }
+        special::STATUS => {
+            if app.service.borrow().as_ref().is_some_and(|s| s.owns(a)) {
+                app.update_tip();
+                app.invalidate();
+            }
+        }
         WM_HOTKEY => {
             let fg = GetForegroundWindow();
             if fg != h && !fg.is_null() {
@@ -960,8 +1088,20 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         profiles::CHANGED => app.foreground(),
         special::EVENT => {
             let next = app.service.borrow().as_ref().and_then(|s| s.next_action(a));
-            if let Some((binding, target)) = next {
-                app.route(binding, target as HWND);
+            if let Some((fallback, target, direction)) = next {
+                let target = target as HWND;
+                if GetForegroundWindow() == target && !app.paused.get() {
+                    let action = profiles::gesture_for_target(
+                        &app.saved.borrow(),
+                        direction,
+                        fallback,
+                        || profiles::executable(target),
+                    );
+                    if let Some(binding) = action {
+                        // route() rechecks focus after resolving the executable.
+                        app.route(binding, target);
+                    }
+                }
             }
         }
         input::UI_ACTION => {
@@ -1055,12 +1195,13 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             if app.paused.get() {
                 return 0;
             }
-            return isize::from(
-                app.service
-                    .try_borrow()
-                    .ok()
-                    .is_some_and(|s| s.as_ref().is_some_and(special::Service::running)),
-            );
+            let Ok(config) = app.saved.try_borrow() else {
+                return 0;
+            };
+            return isize::from(app.service.try_borrow().ok().is_some_and(|s| {
+                s.as_ref()
+                    .is_some_and(|v| tray::ready(&config.special, v.online()))
+            }));
         }
         TRANSFER_DONE => app.transfer_done(),
         WM_APP_BATTERY => {
@@ -1140,7 +1281,8 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         WM_TIMER if a == 46 => app.edge_tick(),
         WM_TIMER if a == 44 => {
             if (IsWindowVisible(h) != 0 && IsIconic(h) == 0)
-                || (!app.paused.get() && app.saved.borrow().notifications)
+                || (!app.paused.get()
+                    && (app.saved.borrow().notifications || app.saved.borrow().battery_history))
             {
                 app.refresh_battery();
             }
@@ -1217,6 +1359,11 @@ unsafe fn make(
         return Err("Unable to open the SideKey window.".into());
     }
     let app = Rc::new(App {
+        insights: Default::default(),
+        precision: Default::default(),
+        indicator: Cell::new(null_mut()),
+        mic_pending: Cell::new(false),
+        active_name: Default::default(),
         hardware: Default::default(),
         queued: Cell::new(false),
         resume_pending: Cell::new(false),
@@ -1312,6 +1459,7 @@ unsafe fn run() -> Result<(), String> {
             PRESENT,
             SHARING,
             TOOLS,
+            INSIGHTS,
             HOME,
         ] {
             app.page(page);
@@ -1370,7 +1518,11 @@ unsafe fn run() -> Result<(), String> {
     app.apply();
     let tray = app.tray_icon(true);
     SetTimer(app.h, 44, 300000, None);
-    if background && tray && !app.paused.get() && app.saved.borrow().notifications {
+    if background
+        && tray
+        && !app.paused.get()
+        && (app.saved.borrow().notifications || app.saved.borrow().battery_history)
+    {
         app.refresh_battery()
     }
     if !background || !tray || app.paused.get() {
@@ -1559,10 +1711,23 @@ mod tests {
             let app = make(path.clone(), devices::detect(), Config::default(), None).unwrap();
             assert!(app.hooks.borrow().is_none() && app.shortcuts.borrow().is_none());
             assert!(art::MOUSE.len() > 8 && art::BOARD.len() > 8 && art::FRONT.len() > 8);
+            assert_eq!(SendMessageW(app.h, WM_QUERYENDSESSION, 0, 0), 1);
+            assert!(app.insights.ending_session.get());
+            SendMessageW(app.h, WM_ENDSESSION, 0, 0);
+            assert!(!app.insights.ending_session.get());
+            SendMessageW(app.h, WM_POWERBROADCAST, PBT_APMSUSPEND as usize, 0);
+            assert!(app.insights.suspending.get());
+            SendMessageW(app.h, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize, 0);
+            assert!(!app.insights.suspending.get());
             if std::env::var_os("SIDEKEY_LIVE_VIEW").is_some() {
                 app.batteries.set(crate::battery::read());
                 *app.live.lock().unwrap() = crate::battery::live_settings();
                 println!("Live battery readings {:?}", app.batteries.get());
+                println!("Windows counters for SideKey {:?}", crate::traffic::read());
+                println!(
+                    "Default mic status available {}",
+                    crate::microphone::is_muted().is_some()
+                );
             }
             if std::env::var_os("SIDEKEY_LIVE_VIEW").is_none() {
                 app.batteries.set([Some(80), Some(70)]);
@@ -1597,6 +1762,42 @@ mod tests {
             }
             app.command(TOOLS, 0);
             render(&app, "tools.bmp");
+            app.command(INSIGHTS, 0);
+            render(&app, "insights.bmp");
+            assert!(app.targets.borrow().iter().any(|t| t.0 == PRECISION));
+            assert!(!app.insights.busy.get());
+            app.command(HISTORY, 0);
+            assert!(app.edit.borrow().battery_history && !app.saved.borrow().battery_history);
+            if std::env::var_os("SIDEKEY_LIVE_VIEW").is_none() {
+                use crate::battery_history::{Point, Trend};
+                app.saved.borrow_mut().battery_history = true;
+                let example = |levels: &[u8], rate: f64, remaining: f64| Trend {
+                    points: levels
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &level)| Point {
+                            at: i as u64 * 86_400,
+                            level,
+                        })
+                        .collect(),
+                    change: None,
+                    drain_per_day: Some(rate),
+                    days_left: Some(remaining),
+                };
+                *app.insights.history.lock().unwrap() = Some(Ok([
+                    example(&[86, 79, 71, 60, 52, 46], 8., 5.75),
+                    example(&[93, 91, 90, 87, 84, 83], 2., 41.5),
+                ]));
+                app.batteries.set([Some(46), Some(83)]);
+                *app.insights.traffic.lock().unwrap() = Some(crate::traffic::Usage::NoRecord);
+                render(&app, "insights-example.bmp");
+                app.insights.history.lock().unwrap().take();
+                app.insights.traffic.lock().unwrap().take();
+                app.batteries.set([None; 2]);
+                app.saved.borrow_mut().battery_history = false;
+            }
+            app.command(HISTORY, 0);
+            app.command(TOOLS, 0);
             println!(
                 "Official companion verified {}",
                 crate::maintenance::available()
@@ -1714,6 +1915,29 @@ mod tests {
             render(&app, "gestures.bmp");
             app.command(ROW + 4, 0);
             app.command(SELECT + 5, 0);
+            assert_eq!(app.binding(4).action, 5);
+            let profile = app
+                .edit
+                .borrow_mut()
+                .add_app(r"C:\SideKeyFixture\GestureApp.exe".into())
+                .unwrap();
+            app.refresh(profile);
+            render(&app, "gestures-app.bmp");
+            assert!(app.targets.borrow().iter().any(|t| t.0 == PROFILE));
+            assert_eq!(app.binding(4), Binding::default());
+            app.command(ROW + 1, 0);
+            assert!(!app.candidates().contains(&(GESTURE as usize)));
+            app.command(SELECT + 6, 0);
+            assert_eq!(app.binding(1).action, 6);
+            assert_eq!(app.edit.borrow().gestures[1].action, 0);
+            app.command(ROW + 1, 0);
+            app.command(SELECT, 0);
+            assert!(app.edit.borrow().profiles[profile].gestures.is_none());
+            app.command(ROW + 4, 0);
+            app.command(SELECT + 7, 0);
+            app.command(RESET, 0);
+            assert!(app.edit.borrow().profiles[profile].gestures.is_none());
+            app.command(REMOVE, 0);
             assert_eq!(app.binding(4).action, 5);
             app.command(RESET, 0);
             assert_eq!(app.binding(4).action, 0);

@@ -1,5 +1,5 @@
 use super::controls::Lease;
-use crate::model::{self, Binding, DIRECTIONS, GESTURE};
+use crate::model::{self, Binding, GESTURE};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -25,30 +25,8 @@ pub(super) struct Buttons {
     devices: [Press; 2],
 }
 
-fn gesture(gestures: model::Buttons, x: i32, y: i32) -> Binding {
-    let (ax, ay) = (x.unsigned_abs(), y.unsigned_abs());
-    let direction = if ax.max(ay) < 48 {
-        0
-    } else if ax > ay {
-        if x < 0 {
-            1
-        } else {
-            2
-        }
-    } else if y < 0 {
-        3
-    } else {
-        4
-    };
-    let custom = gestures[direction];
-    if custom.action == 0 {
-        Binding::preset(DIRECTIONS[direction])
-    } else {
-        custom
-    }
-}
-
 impl Buttons {
+    #[cfg(test)]
     pub fn process(
         &mut self,
         lease: &Lease,
@@ -57,6 +35,20 @@ impl Buttons {
         focus: usize,
         now: Instant,
     ) -> Option<(Binding, usize)> {
+        self.process_with_direction(lease, frame, gestures, focus, now)
+            .map(|(binding, target, _)| (binding, target))
+    }
+
+    /// Carry the physical direction to the UI for the completed action only.
+    /// No process lookup is needed to accumulate motion reports.
+    pub fn process_with_direction(
+        &mut self,
+        lease: &Lease,
+        frame: [u8; 20],
+        gestures: model::Buttons,
+        focus: usize,
+        now: Instant,
+    ) -> Option<(Binding, usize, Option<usize>)> {
         if !lease.address().matches(&frame) || !matches!(frame[3], 0 | 0x10) {
             return None;
         }
@@ -114,14 +106,9 @@ impl Buttons {
                 ..
             } = previous
             {
-                return Some((
-                    if binding.action == GESTURE {
-                        gesture(gestures, x, y)
-                    } else {
-                        binding
-                    },
-                    target,
-                ));
+                let direction = (binding.action == GESTURE).then(|| model::gesture_direction(x, y));
+                let action = direction.map_or(binding, |i| model::gesture_action(&gestures, i));
+                return Some((action, target, direction));
             }
             return None;
         }
@@ -151,6 +138,7 @@ impl Buttons {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::DIRECTIONS;
     use crate::special::Special;
 
     fn state(cid: u16) -> [u8; 20] {
@@ -198,14 +186,14 @@ mod tests {
                     gestures[i]
                 };
                 assert_eq!(
-                    buttons.process(
+                    buttons.process_with_direction(
                         &lease,
                         state(0),
                         gestures,
                         42,
                         now + Duration::from_millis(30)
                     ),
-                    Some((expected, 42))
+                    Some((expected, 42, Some(i)))
                 );
                 assert!(buttons
                     .process(
@@ -218,6 +206,37 @@ mod tests {
                     .is_none());
             }
             gestures = std::array::from_fn(|i| Binding::preset(i as u8 + 4));
+        }
+    }
+    #[test]
+    fn thumb_direction_survives_duplicate_actions_and_never_follows_lost_focus() {
+        let mut cfg = model::Config::default();
+        cfg.special.thumb = Binding::preset(GESTURE);
+        cfg.gestures = [Binding::preset(5); 5];
+        let i = cfg.add_app(r"C:\Apps\Demo.exe".into()).unwrap();
+        cfg.set_gesture(i, 1, Binding::preset(6));
+        let lease = Lease::fixture(&cfg.special, 0);
+        let now = Instant::now();
+        let mut buttons = Buttons::default();
+        for (dx, focus, expected) in [(-60, 9, Some(6)), (60, 9, Some(5)), (-60, 10, None)] {
+            let mut report = |frame, target, ms| {
+                buttons.process_with_direction(
+                    &lease,
+                    frame,
+                    cfg.gestures,
+                    target,
+                    now + Duration::from_millis(ms),
+                )
+            };
+            assert!(report(state(0xc3), 9, 0).is_none());
+            assert!(report(delta(dx, 0), focus, 14).is_none());
+            let action = report(state(0), 9, 20).and_then(|(b, hwnd, direction)| {
+                assert_eq!(hwnd, 9);
+                crate::profiles::gesture_for_target(&cfg, direction, b, || {
+                    Some(r"C:\Apps\Demo.exe".into())
+                })
+            });
+            assert_eq!(action, expected.map(Binding::preset));
         }
     }
     #[test]
@@ -287,8 +306,8 @@ mod tests {
                 .process(&lease, held, Default::default(), 9, now)
                 .is_none());
             assert_eq!(
-                buttons.process(&lease, up, Default::default(), 9, now),
-                Some((cfg.keys[i], 9))
+                buttons.process_with_direction(&lease, up, Default::default(), 9, now),
+                Some((cfg.keys[i], 9, None))
             );
         }
     }

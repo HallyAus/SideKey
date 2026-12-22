@@ -28,9 +28,25 @@ To keep using it, put the executable in a permanent folder before enabling sign-
 ## Getting started
 
 1. Open **SideKey** and select the mouse or keyboard image. If only the Bolt receiver is shown, wake the device and select **Refresh**.
-2. Select a button label or key. Use the action search or choose **Custom shortcut**. **Add application** creates a profile tied to the full executable path. Profiles can change the five standard mouse inputs and Windows keyboard shortcuts. Hardware buttons, gesture directions, the ring and named routines are shared across apps.
+2. Select a button label or key. Use the action search or choose **Custom shortcut**. **Add application** creates a profile tied to the full executable path. Profiles can change the five standard mouse inputs, Windows keyboard shortcuts and gesture actions. Hardware button assignments, the ring and named routines are shared across apps.
 3. **Save changes** activates your draft. **Discard edits** returns to the saved configuration. Each direct hardware adjustment and Windows pointer change has its own confirmation. Saving a profile never applies its saved Options+ DPI or switches a paired channel.
 4. Closing the window keeps enabled shortcuts, notifications, an armed edge switch or an active pointer effect in the tray. Right-click the tray icon to pause, resume or quit. Start at sign-in is optional. It only runs a saved active configuration.
+
+## Changes in 2.2.0
+
+* **Reconnect after sleep or USB removal.** SideKey rechecks the receiver on wake and retries unavailable devices at increasing intervals from 2 seconds to a minute. It handles the two devices independently, so a sleeping keyboard can reconnect while the mouse keeps working. Hover over the tray icon to see which device is missing. A competing input manager or uncertain change can still pause shortcuts for review.
+* **App gestures.** Choose a profile on the mouse's **Gestures** page. Override just the tap or any of the four directions. Other gestures follow **All apps**. Choose **Use All apps** to remove the overrides for that profile.
+
+### Battery & privacy
+
+Open this page from Home or the tray menu. The three switches start off. Choose **Save changes** to apply them on this PC. These switches and local readings stay out of profile transfers.
+
+![Battery and privacy with simulated discharge curves and an example missing network record](docs/insights.png)
+
+* **Battery history** records percentages and times beside your settings in `battery-history.json`. With history on, SideKey checks every five minutes while active and keeps up to 60 days of readings. Estimates need at least four readings over a day and a drop of at least three percentage points across two or more distinct falls. A rise or a long gap starts a new estimate. Turning history off stops collection. To erase past readings, exit SideKey and delete that file.
+* **Precision hold** reserves Ctrl + Alt + P after confirmation. Use an explicit DPI above the mouse minimum. Hold the keys for a slower pointer, then release to restore your speed. SideKey picks the closest supported lower setting to half your current DPI and attempts restoration after 30 seconds at most. It shows both DPI changes on screen. A disconnect or forced shutdown can interrupt restoration. If that happens, check **Mouse settings** before using precision again. The original DPI stays in `pending-dpi.bin` until restoration is verified or you confirm you have checked the mouse. SideKey never applies that file to another mouse automatically.
+* **On-screen indicators** show profile changes, confirmed DPI changes, requested battery checks and the default microphone's mute state after its shortcut. Meeting apps may have independent mute controls. SideKey checks the Windows setting without recording audio.
+* **Windows network totals** are read on demand when you open or refresh this page. The window covers 30 days through the last complete half hour. Windows can attribute traffic to any executable named `SideKey.exe`. Browser and OneDrive activity has separate attribution. A missing record or an incomplete query cannot establish zero traffic. These counters show byte counts only and SideKey captures no packets.
 
 ## Changes in 2.1.4
 
@@ -67,7 +83,7 @@ With Options+ still installed, the explicit `--stage-options` argument writes a 
 
 ## Share & sync
 
-Open **Share & sync** on each PC using SideKey 2.1 and the same personal OneDrive. No network listener or clipboard monitor runs. Windows supplies the personal sync location through OneDriveConsumer. On the first confirmed send, SideKey creates a SideKey folder there. It never selects a business tenant as a fallback.
+Open **Share & sync** on each PC using the same SideKey version and personal OneDrive. No network listener or clipboard monitor runs. Windows supplies the personal sync location through OneDriveConsumer. On the first confirmed send, SideKey creates a SideKey folder there. It never selects a business tenant as a fallback.
 
 * **Clipboard** captures the current plain text when you click, up to 1 MiB in UTF-8. Confirm to send it. On receipt, confirm again before replacing the local clipboard.
 * **File** shares one selected file up to 128 MiB. Save a received copy under a new name. SideKey never opens it. Treat synced files as untrusted. CSV files are excluded.
@@ -105,7 +121,7 @@ cargo build --locked --offline --release -j1
 
 The build renders the three SVGs in `assets/` with resvg. It does not need an Options+ installation or any external device artwork. The test suite writes view captures to `target/verification/`.
 
-The default suite uses generated input, a hidden Windows editor, real drawing surfaces and mock hardware. For optional read-only views with live device data, set SIDEKEY_LIVE_VIEW to 1 before running the ordinary suite. The release flag `--self-test` exercises native window creation and drawing without installing remaps or changing settings.
+The default suite uses generated input, a hidden Windows editor, real drawing surfaces and mock hardware. For optional read-only views with live device data, local usage totals and a check that Windows exposes the microphone status, set SIDEKEY_LIVE_VIEW to 1 before running the ordinary suite. The release flag `--self-test` exercises native window creation and drawing without installing remaps or changing settings.
 
 Seven tests are intentionally excluded from the ordinary suite. Five perform live read-only queries. One can temporarily change mouse DPI. The other checks temporary mouse or keyboard reporting with the Options+ agent stopped. Run hardware tests individually only on a device you control. Do not run all ignored tests together. Live captures can contain device preferences and should stay private.
 

@@ -27,7 +27,7 @@ static TRANSPORT: Mutex<()> = Mutex::new(());
 
 mod hardware;
 mod session;
-pub use hardware::{controls, update, Control};
+pub use hardware::{controls, precision, update, Control};
 pub(crate) use session::read_pair;
 pub use session::{open_notifications, with_device, Notifications, Session};
 

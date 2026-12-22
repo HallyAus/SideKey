@@ -152,14 +152,59 @@ impl Binding {
     }
 }
 pub type Buttons = [Binding; 5];
+
+// Both Windows mouse deltas and Bolt thumb reports use the same ordering
+// and threshold. Keep the direction even if two actions are identical.
+pub fn gesture_direction(x: i32, y: i32) -> usize {
+    let (ax, ay) = (x.unsigned_abs(), y.unsigned_abs());
+    if ax.max(ay) < 48 {
+        0
+    } else if ax > ay {
+        if x < 0 {
+            1
+        } else {
+            2
+        }
+    } else if y < 0 {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn gesture_action(gestures: &Buttons, direction: usize) -> Binding {
+    let binding = gestures[direction];
+    if binding.action == 0 {
+        Binding::preset(DIRECTIONS[direction])
+    } else {
+        binding
+    }
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 pub struct Profile {
     pub exe: Option<String>,
     pub buttons: Buttons,
     #[serde(default)]
     pub keys: Option<crate::keyboard::Keyboard>,
+    /// Unassigned directions follow All apps, including later edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gestures: Option<Buttons>,
 }
 impl Profile {
+    pub fn effective_gestures(&self, global: &Buttons) -> Buttons {
+        let Some(local) = self.gestures else {
+            return *global;
+        };
+        std::array::from_fn(|i| {
+            if local[i].action == 0 {
+                global[i]
+            } else {
+                local[i]
+            }
+        })
+    }
+
     pub fn name(&self) -> String {
         self.exe
             .as_deref()
@@ -177,6 +222,12 @@ pub struct Config {
     #[serde(default)]
     pub notifications: bool,
     #[serde(default)]
+    pub precision: bool,
+    #[serde(default)]
+    pub indicators: bool,
+    #[serde(default)]
+    pub battery_history: bool,
+    #[serde(default)]
     pub gestures: Buttons,
     #[serde(default)]
     pub keyboard: crate::keyboard::Keyboard,
@@ -190,6 +241,9 @@ impl Default for Config {
             actions: Default::default(),
             special: Default::default(),
             notifications: false,
+            precision: false,
+            indicators: false,
+            battery_history: false,
             gestures: Buttons::default(),
             keyboard: Default::default(),
             start: false,
@@ -197,11 +251,25 @@ impl Default for Config {
     }
 }
 impl Config {
+    /// Portable profiles cannot opt this PC into local features.
+    pub fn retain_local(&mut self, local: &Self) {
+        self.start = local.start;
+        self.precision = local.precision;
+        self.indicators = local.indicators;
+        self.battery_history = local.battery_history;
+    }
+    pub fn portable(&self) -> Self {
+        let mut copy = self.clone();
+        copy.retain_local(&Self::default());
+        copy
+    }
     pub fn active(&self) -> bool {
         self.keyboard.iter().any(|b| b.action != 0)
             || self.mouse_active()
             || self.special.active()
             || self.notifications
+            || self.precision
+            || self.battery_history
             || self
                 .profiles
                 .iter()
@@ -218,11 +286,11 @@ impl Config {
         self.profiles.iter().any(|p| {
             let keys = p.keys.as_ref().unwrap_or(&self.keyboard);
             p.buttons
-                .iter()
-                .chain(&self.gestures)
-                .chain(&self.special.keys)
-                .chain([&self.special.thumb, &self.special.top])
-                .filter_map(|b| b.chord())
+                .into_iter()
+                .chain(p.effective_gestures(&self.gestures))
+                .chain(self.special.keys)
+                .chain([self.special.thumb, self.special.top])
+                .filter_map(Binding::chord)
                 .any(|chord| {
                     chord.len() == 1
                         && crate::keyboard::KEYS
@@ -254,16 +322,20 @@ impl Config {
                             })
                     }
                 };
-                path && p.keys.as_ref().is_none_or(|k| {
-                    i != 0 && crate::keyboard::valid(k) && self.actions.compatible(k)
-                }) && p
-                    .buttons
-                    .iter()
-                    .enumerate()
-                    .all(|(index, b)| b.valid(index))
+                path && p
+                    .gestures
+                    .as_ref()
+                    .is_none_or(|g| i != 0 && g.iter().all(|b| b.valid(3)))
+                    && p.keys.as_ref().is_none_or(|k| {
+                        i != 0 && crate::keyboard::valid(k) && self.actions.compatible(k)
+                    })
+                    && p.buttons
+                        .iter()
+                        .enumerate()
+                        .all(|(index, b)| b.valid(index))
             })
     }
-    pub fn resolve(&self, path: &str) -> Buttons {
+    pub fn resolve(&self, path: &str) -> &Profile {
         self.profiles
             .iter()
             .skip(1)
@@ -273,7 +345,16 @@ impl Config {
                     .is_some_and(|e| path.eq_ignore_ascii_case(e))
             })
             .unwrap_or(&self.profiles[0])
-            .buttons
+    }
+    pub fn set_gesture(&mut self, profile: usize, direction: usize, binding: Binding) {
+        if profile == 0 {
+            self.gestures[direction] = binding;
+        } else {
+            let slot = &mut self.profiles[profile].gestures;
+            let mut overrides = slot.unwrap_or_default();
+            overrides[direction] = binding;
+            *slot = (overrides != Buttons::default()).then_some(overrides);
+        }
     }
     pub fn add_app(&mut self, exe: String) -> Option<usize> {
         if let Some(i) = self.profiles.iter().position(|p| {
@@ -290,6 +371,7 @@ impl Config {
             exe: Some(exe),
             buttons: self.profiles[0].buttons,
             keys: None,
+            gestures: None,
         });
         Some(self.profiles.len() - 1)
     }
@@ -390,30 +472,7 @@ impl Router {
                 Some((_, _, _, focus)) if target == 0 || target != focus => Consume,
                 Some((b, x, y, _)) if b.action == GESTURE => {
                     let (dx, dy) = (position.0.saturating_sub(x), position.1.saturating_sub(y));
-                    let (ax, ay) = (dx.unsigned_abs(), dy.unsigned_abs());
-                    let action = if ax.max(ay) < 48 {
-                        TASKVIEW
-                    } else if ax > ay {
-                        if dx < 0 {
-                            DESKTOP_LEFT
-                        } else {
-                            DESKTOP_RIGHT
-                        }
-                    } else if dy < 0 {
-                        START
-                    } else {
-                        DESKTOP
-                    };
-                    let index = DIRECTIONS.iter().position(|&a| a == action).unwrap_or(0);
-                    let binding = self.gestures[index];
-                    Send(
-                        if binding.action == 0 {
-                            Binding::preset(action)
-                        } else {
-                            binding
-                        },
-                        1,
-                    )
+                    Send(gesture_action(&self.gestures, gesture_direction(dx, dy)), 1)
                 }
                 Some((b, _, _, _)) => Send(b, 1),
             },
@@ -458,6 +517,87 @@ mod tests {
             Some(vec![VK_LWIN, VK_MENU, VK_K])
         );
         assert_eq!(Binding::preset(54).chord(), Some(vec![VK_LAUNCH_APP2]));
+    }
+
+    #[test]
+    fn gesture_overrides_inherit_each_unedited_direction_and_round_trip() {
+        let old = serde_json::json!({
+            "profiles":[
+                {"exe":null,"buttons":Buttons::default()},
+                {"exe":r"C:\Apps\Demo.exe","buttons":Buttons::default()}
+            ],
+            "start":false,
+            "gestures":[Binding::preset(5),Binding::preset(6),Binding::default(),Binding::default(),Binding::default()]
+        });
+        let mut cfg: Config = serde_json::from_value(old).unwrap();
+        let initial = cfg.clone();
+        assert_eq!(
+            cfg.profiles[1].effective_gestures(&cfg.gestures),
+            cfg.gestures
+        );
+        cfg.set_gesture(1, 1, Binding::preset(9));
+        cfg.set_gesture(0, 0, Binding::preset(7));
+        let local = cfg
+            .resolve(r"c:\APPS\demo.EXE")
+            .effective_gestures(&cfg.gestures);
+        assert_eq!(gesture_action(&local, 0), Binding::preset(7));
+        assert_eq!(gesture_action(&local, 1), Binding::preset(9));
+        assert_eq!(gesture_action(&local, 2), Binding::preset(DESKTOP_RIGHT));
+        assert_eq!(cfg.gestures[1], Binding::preset(6));
+        assert!(cfg.check());
+        assert_eq!(
+            serde_json::from_slice::<Config>(&serde_json::to_vec(&cfg).unwrap()).unwrap(),
+            cfg
+        );
+        cfg.set_gesture(1, 1, Binding::default());
+        assert!(cfg.profiles[1].gestures.is_none());
+        cfg.set_gesture(0, 0, Binding::preset(5));
+        assert_eq!(cfg, initial);
+    }
+
+    #[test]
+    fn rejects_invalid_and_conflicting_gestures_only_where_they_apply() {
+        let mut cfg = Config::default();
+        let i = cfg.add_app(r"C:\Apps\Demo.exe".into()).unwrap();
+        cfg.profiles[0].gestures = Some(Buttons::default());
+        assert!(!cfg.check());
+        cfg.profiles[0].gestures = None;
+        for bad in [GESTURE, CUSTOM, 255] {
+            cfg.set_gesture(i, 1, Binding::preset(bad));
+            assert!(!cfg.check());
+        }
+        let mut keys = crate::keyboard::Keyboard::default();
+        keys[15] = Binding::preset(14);
+        cfg.profiles[i].keys = Some(keys);
+        cfg.set_gesture(i, 1, Binding::preset(33));
+        assert!(cfg.output_conflict() && !cfg.check());
+        cfg.set_gesture(0, 1, Binding::preset(33));
+        cfg.set_gesture(i, 1, Binding::preset(5));
+        assert!(cfg.check());
+        cfg.set_gesture(i, 1, Binding::default());
+        assert!(cfg.output_conflict() && !cfg.check());
+    }
+
+    #[test]
+    fn opt_in_local_features_keep_the_tray_alive_only_when_needed() {
+        for cfg in [
+            Config {
+                precision: true,
+                ..Default::default()
+            },
+            Config {
+                battery_history: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(cfg.active());
+            assert!(!cfg.portable().active());
+        }
+        assert!(!Config {
+            indicators: true,
+            ..Default::default()
+        }
+        .active());
     }
     #[test]
     fn mouse_or_special_must_not_retrigger_a_keyboard_binding() {
@@ -635,8 +775,8 @@ mod tests {
         let i = c.add_app(r"C:\demo\test.exe".into()).unwrap();
         c.profiles[i].buttons[0] = Binding::preset(6);
         assert!(c.active());
-        assert_eq!(c.resolve(r"c:\Demo\Test.EXE")[0].action, 6);
-        assert_eq!(c.resolve(r"C:\other\test.exe")[0].action, 0);
+        assert_eq!(c.resolve(r"c:\Demo\Test.EXE").buttons[0].action, 6);
+        assert_eq!(c.resolve(r"C:\other\test.exe").buttons[0].action, 0);
         let first = save(&path, &None, &c).unwrap();
         assert_eq!(load(&path).unwrap().0, c);
         assert!(save(&path, &None, &c).is_err());

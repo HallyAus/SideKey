@@ -176,15 +176,32 @@ impl App {
         self.worker(Request::Poll)
     }
     unsafe fn worker(&self, req: Request) {
+        if self.holding_dpi() {
+            if matches!(req, Request::Poll) {
+                self.queued.set(true);
+            } else {
+                self.prompt("Release the precision shortcut before changing the device.");
+            }
+            return;
+        }
         if self.reading.replace(true) {
             return;
         }
         self.writing.set(!matches!(req, Request::Poll));
+        self.insights.pending_dpi.set(match &req {
+            Request::Set(0, c, value) if c.id == "dpi" => Some(*value),
+            _ => None,
+        });
         if self.writing.get() {
             self.cancel_edge();
             self.status.set("Working…")
         }
         let info = self.hardware.clone();
+        let history = (self.saved.borrow().battery_history
+            && !self.paused.get()
+            && !self.path.as_os_str().is_empty()
+            && !cfg!(test))
+        .then(|| (self.path.clone(), self.insights.history.clone()));
         let live = self.live.clone();
         let hwnd = self.h as usize;
         let poll = if IsWindowVisible(self.h) != 0 && IsIconic(self.h) == 0 {
@@ -202,7 +219,14 @@ impl App {
                     }
                     Request::Switch(devices, channel) => Some(switch(devices, channel)),
                 };
-                let [m, k] = battery::read().map(|v| v.unwrap_or(255) as usize);
+                let levels = battery::read();
+                if let Some((path, store)) = history {
+                    let trends = crate::battery_history::record(&path, levels);
+                    if let Ok(mut guard) = store.lock() {
+                        *guard = Some(trends.map_err(|_| ()));
+                    }
+                }
+                let [m, k] = levels.map(|v| v.unwrap_or(255) as usize);
                 let readings = if poll == Poll::Details {
                     battery::live_settings()
                 } else {
@@ -236,6 +260,8 @@ impl App {
                 );
             });
         if result.is_err() {
+            self.insights.show_battery.set(false);
+            self.insights.pending_dpi.set(None);
             self.reading.set(false);
             self.writing.set(false);
             self.prompt("Could not start the receiver worker.")
@@ -249,17 +275,31 @@ impl App {
         let mut checked = SYSTEMTIME::default();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut checked);
         self.battery_time.set(Some(checked));
+        if self.insights.show_battery.replace(false) {
+            let [mouse, keys] =
+                levels.map(|p| p.map_or_else(|| "unavailable".into(), |n| format!("{n}%")));
+            self.announce(
+                &format!("Mouse   {mouse}      •      Keyboard   {keys}"),
+                false,
+            );
+        }
         let result = self
             .hardware
             .lock()
             .ok()
             .and_then(|mut data| data.result.take());
+        let dpi = self.insights.pending_dpi.take();
         match result {
             Some(Err(e)) => {
                 self.status.set("Check device");
                 self.prompt(&e)
             }
-            Some(Ok(s)) => self.status.set(s),
+            Some(Ok(s)) => {
+                self.status.set(s);
+                if let Some(value) = dpi {
+                    self.announce(&format!("Mouse   •   {value} DPI"), false);
+                }
+            }
             None => {}
         }
         let mut low = self.low.get();
@@ -280,6 +320,7 @@ impl App {
             }
         }
         if !warnings.is_empty() {
+            self.announce(&warnings.join("   •   "), false);
             self.notify(&warnings.join("\n"))
         }
         self.low.set(low);
@@ -461,6 +502,9 @@ impl App {
             49..=51 => spotlight::toggle(b.action),
             _ => input::emit(b, target as usize),
         };
+        if ok && b.action == 53 {
+            self.microphone_check();
+        }
         if !ok {
             self.status.set("Shortcut blocked");
             self.invalidate()
@@ -469,6 +513,15 @@ impl App {
     pub(super) unsafe fn foreground(&self) {
         if self.paused.get() || self.watch.borrow().is_none() {
             return;
+        }
+        if self.saved.borrow().indicators {
+            if let Some(name) = profiles::current_name(&self.saved.borrow(), GetForegroundWindow())
+            {
+                if self.active_name.borrow().as_ref() != Some(&name) {
+                    self.active_name.replace(Some(name.clone()));
+                    self.announce(&format!("Profile   •   {name}"), false);
+                }
+            }
         }
         let keys = profiles::current(&self.saved.borrow(), GetForegroundWindow());
         if self.keymap.get() == Some(keys) {

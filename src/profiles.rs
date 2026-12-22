@@ -1,7 +1,7 @@
-//! Local JSON backups and foreground-scoped key maps.
+//! Local JSON backups and foreground-scoped key and gesture maps.
 use crate::{
     keyboard::Keyboard,
-    model::{self, Config},
+    model::{self, Binding, Config},
 };
 use std::{
     cell::Cell,
@@ -30,7 +30,9 @@ unsafe extern "system" fn focus(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i3
 }
 impl Watch {
     pub unsafe fn start(cfg: &Config, h: HWND) -> Result<Option<Self>, String> {
-        if !cfg.profiles.iter().any(|p| p.keys.is_some()) {
+        if !(cfg.indicators && cfg.profiles.len() > 1
+            || cfg.profiles.iter().any(|p| p.keys.is_some()))
+        {
             return Ok(None);
         }
         let watch = SetWinEventHook(
@@ -61,37 +63,66 @@ pub fn keys(cfg: &Config, index: usize) -> Keyboard {
     cfg.profiles[index].keys.unwrap_or(cfg.keyboard)
 }
 fn resolve(cfg: &Config, path: &str) -> Keyboard {
-    cfg.profiles
-        .iter()
-        .find(|p| {
-            p.exe
-                .as_ref()
-                .is_some_and(|exe| exe.eq_ignore_ascii_case(path))
-        })
-        .and_then(|p| p.keys)
-        .unwrap_or(cfg.keyboard)
+    cfg.resolve(path).keys.unwrap_or(cfg.keyboard)
 }
 pub unsafe fn current(cfg: &Config, h: HWND) -> Keyboard {
     if !cfg.profiles.iter().any(|p| p.keys.is_some()) {
         return cfg.keyboard;
     }
+    executable(h)
+        .map(|path| resolve(cfg, &path))
+        .unwrap_or_default()
+}
+
+pub unsafe fn current_name(cfg: &Config, h: HWND) -> Option<String> {
+    executable(h).map(|path| cfg.resolve(&path).name())
+}
+
+/// Only called for a completed Bolt gesture. Avoid looking up any process
+/// if this direction has no app overrides. An inaccessible target is skipped.
+pub fn gesture_for_target(
+    cfg: &Config,
+    direction: Option<usize>,
+    fallback: Binding,
+    read_path: impl FnOnce() -> Option<String>,
+) -> Option<Binding> {
+    let Some(direction) = direction else {
+        return Some(fallback);
+    };
+    if direction >= cfg.gestures.len() {
+        return None;
+    }
+    if !cfg
+        .profiles
+        .iter()
+        .filter_map(|p| p.gestures.as_ref())
+        .any(|local| local[direction].action != 0)
+    {
+        return Some(fallback);
+    }
+    let profile = cfg.resolve(&read_path()?);
+    let gestures = profile.effective_gestures(&cfg.gestures);
+    Some(model::gesture_action(&gestures, direction))
+}
+
+pub unsafe fn executable(h: HWND) -> Option<String> {
     let mut pid = 0;
     GetWindowThreadProcessId(h, &mut pid);
     if pid == 0 || pid == GetCurrentProcessId() {
-        return Keyboard::default();
+        return None;
     }
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if handle.is_null() {
-        return Keyboard::default();
+        return None;
     }
     let mut buf = vec![0u16; 32768];
     let mut len = buf.len() as u32;
     let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
     CloseHandle(handle);
-    if ok == 0 {
-        return Keyboard::default();
+    if ok == 0 || len == 0 {
+        return None;
     }
-    resolve(cfg, &String::from_utf16_lossy(&buf[..len as usize]))
+    String::from_utf16(&buf[..len as usize]).ok()
 }
 pub unsafe fn choose(owner: HWND, save: bool) -> Option<PathBuf> {
     let mut name = vec![0u16; 32768];
@@ -147,8 +178,7 @@ pub fn export(path: &Path, cfg: &Config) -> Result<(), String> {
     if !cfg.check() {
         return Err("Correct the invalid shortcuts before exporting.".into());
     }
-    let mut copy = cfg.clone();
-    copy.start = false;
+    let copy = cfg.portable();
     let bytes = serde_json::to_vec_pretty(&copy).map_err(|e| e.to_string())?;
     if bytes.len() > 512 * 1024 {
         return Err("Backup exceeds 512 KiB.".into());
@@ -166,13 +196,12 @@ pub fn import(path: &Path, current: &Config) -> Result<Config, String> {
     if raw.is_none() {
         return Err("This file no longer exists.".into());
     }
-    cfg.start = current.start;
+    cfg.retain_local(current);
     Ok(cfg)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Binding;
     #[test]
     fn inherited_and_local_keys() {
         let mut cfg = Config::default();
@@ -185,18 +214,51 @@ mod tests {
         assert!(cfg.check());
     }
     #[test]
+    fn resolve_only_gesture_directions_with_overrides_for_the_exact_target() {
+        let mut cfg = Config::default();
+        let fallback = Binding::preset(5);
+        cfg.gestures[0] = fallback;
+        let i = cfg.add_app(r"C:\Apps\Demo.exe".into()).unwrap();
+        let no_lookup = || -> Option<String> { panic!("unneeded process lookup") };
+        assert_eq!(
+            gesture_for_target(&cfg, Some(0), fallback, no_lookup),
+            Some(fallback)
+        );
+        cfg.set_gesture(i, 0, Binding::preset(6));
+        assert_eq!(
+            gesture_for_target(&cfg, None, fallback, no_lookup),
+            Some(fallback)
+        );
+        assert_eq!(
+            gesture_for_target(&cfg, Some(3), fallback, no_lookup),
+            Some(fallback)
+        );
+        assert_eq!(gesture_for_target(&cfg, Some(5), fallback, no_lookup), None);
+        assert_eq!(gesture_for_target(&cfg, Some(0), fallback, || None), None);
+        let lookup = |path: &str| gesture_for_target(&cfg, Some(0), fallback, || Some(path.into()));
+        assert_eq!(lookup(r"c:\apps\DEMO.EXE"), Some(Binding::preset(6)));
+        assert_eq!(lookup(r"C:\Other\Demo.exe"), Some(fallback));
+    }
+    #[test]
     fn portable_no_overwrites_or_autostart() {
         let p = std::env::temp_dir().join(format!("SideKey-portable-{}.json", std::process::id()));
         let cfg = Config {
             start: true,
             notifications: true,
+            precision: true,
+            indicators: true,
+            battery_history: true,
             ..Default::default()
         };
         export(&p, &cfg).unwrap();
         assert!(export(&p, &cfg).is_err());
         let copy = import(&p, &Config::default()).unwrap();
         assert!(copy.notifications && !copy.start);
+        assert!(!copy.precision && !copy.indicators && !copy.battery_history);
+        assert_eq!(model::load(&p).unwrap().0, cfg.portable());
         assert_eq!(import(&p, &cfg).unwrap(), cfg);
+        std::fs::write(&p, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(import(&p, &Config::default()).unwrap(), copy);
         std::fs::remove_file(p).unwrap();
     }
 }

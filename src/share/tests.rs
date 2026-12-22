@@ -36,6 +36,7 @@ fn local_peer() {
             Kind::Profiles => {
                 let cfg = profiles(&handoff, item, false).unwrap();
                 assert!(!cfg.start);
+                assert!(!cfg.precision && !cfg.indicators && !cfg.battery_history);
                 assert_eq!(cfg.keyboard[2].action, 42);
                 assert_eq!(cfg.profiles[0].buttons[0].action, 5);
                 assert!(profiles(&handoff, item, true).unwrap().start);
@@ -62,6 +63,9 @@ fn independent_process_round_trip() {
     send_text(&base, "Two PCs\nRésumé 🖱").unwrap();
     let mut cfg = Config {
         start: true,
+        precision: true,
+        indicators: true,
+        battery_history: true,
         ..Default::default()
     };
     cfg.keyboard[2] = Binding::preset(42);

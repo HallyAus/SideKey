@@ -1,13 +1,13 @@
 //! The only writable field is temporary reporting. Never touch the remap,
 //! persistent bit, host, pairing, firmware, or other controls.
 
-use super::{check_owner, Special, KEYS, KEY_IDS};
+use super::{check_owner, Signals, Special, KEYS, KEY_IDS};
 use crate::{
     battery,
     model::{Binding, GESTURE},
 };
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
     Arc,
 };
 
@@ -69,7 +69,7 @@ impl Request {
 
 #[derive(Clone)]
 pub(super) struct Assignments {
-    device: usize,
+    pub device: usize,
     requested: Vec<Request>,
 }
 impl Assignments {
@@ -220,16 +220,24 @@ impl Verified {
         flags[2] = self.key.reporting();
         flags
     }
-    fn restore(&self, link: &mut impl Device) -> Result<(), String> {
+    fn idle(&self) -> [u8; 6] {
+        let mut flags = self.original;
+        flags[2] = 0;
+        flags
+    }
+    fn restore(&self, link: &mut impl Device, rearmed: bool) -> Result<(), String> {
+        // A borrowed stream may have gone idle on a device power cycle. If
+        // we subsequently enabled it ourselves we owe the device that idle state.
+        let baseline = if rearmed { self.idle() } else { self.original };
         let current = self.current(link)?;
-        if current == self.original {
+        if current == baseline {
             return Ok(());
         }
-        if self.original[2] != 0 || current != self.enabled() {
+        if baseline[2] != 0 || current != self.enabled() {
             return Err("The assignment now belongs to another application.".into());
         }
         link.temporary(self.key.cid, current, self.key.mask(false))?;
-        if reporting(link, self.key.cid)? != self.original {
+        if reporting(link, self.key.cid)? != baseline {
             return Err("The original button state could not be verified.".into());
         }
         Ok(())
@@ -240,7 +248,8 @@ struct Plan {
     device: usize,
     address: Address,
     controls: Vec<Verified>,
-    attempted: AtomicUsize,
+    checked: AtomicUsize,
+    rearmed: AtomicUsize,
 }
 impl Plan {
     fn prepare(link: &mut impl Device, selection: Assignments) -> Result<Self, String> {
@@ -300,7 +309,8 @@ impl Plan {
             device: selection.device,
             address,
             controls,
-            attempted: AtomicUsize::new(0),
+            checked: AtomicUsize::new(0),
+            rearmed: AtomicUsize::new(0),
         })
     }
     fn confirm(&self, link: &mut impl Device) -> Result<(), String> {
@@ -320,8 +330,9 @@ impl Plan {
                 return Err(format!("{} changed while connecting.", control.key.name));
             }
             ready()?;
-            // Include a write whose confirmation is lost in subsequent recovery.
-            self.attempted.store(index + 1, Ordering::Release);
+            // Keep the whole verified prefix, including borrowed controls.
+            // An owned write counts even if its acknowledgement is lost.
+            self.checked.store(index + 1, Ordering::Release);
             if control.original[2] != 0 {
                 continue;
             }
@@ -332,19 +343,69 @@ impl Plan {
         }
         Ok(())
     }
+    // Re-discover the model and feature on a fresh session. A normal health
+    // check is read-only. While suspended only an exact return to idle can
+    // be repaired. A different mapping, slot or metadata is a conflict.
+    fn recheck(
+        &self,
+        link: &mut impl Device,
+        resume: bool,
+        mut before_write: impl FnMut() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.confirm(link)?;
+        let mut idle = 0usize;
+        for (i, control) in self.controls.iter().enumerate() {
+            let current = control.current(link)?;
+            if current == control.enabled() {
+                continue;
+            }
+            if current != control.idle() {
+                return Err(format!("The assignment for {} changed.", control.key.name));
+            }
+            idle |= 1 << i;
+        }
+        if !resume {
+            return Ok(idle == 0);
+        }
+        // Validate the whole device before touching a single control.
+        for (i, control) in self.controls.iter().enumerate() {
+            if idle & (1 << i) == 0 {
+                continue;
+            }
+            if control.current(link)? != control.idle() {
+                return Err(format!("{} changed while reconnecting.", control.key.name));
+            }
+            before_write()?;
+            self.rearmed.fetch_or(1 << i, Ordering::Release);
+            link.temporary(control.key.cid, control.idle(), control.key.mask(true))?;
+            if reporting(link, control.key.cid)? != control.enabled() {
+                return Err(format!("{} could not be verified.", control.key.name));
+            }
+        }
+        Ok(true)
+    }
+    fn needs_restore(&self) -> bool {
+        self.rearmed.load(Ordering::Acquire) != 0
+            || self.controls[..self.checked.load(Ordering::Acquire)]
+                .iter()
+                .any(|control| control.original[2] == 0)
+    }
     fn restore(&self, link: &mut impl Device) -> Result<(), String> {
         self.confirm(link)?;
         let mut status = Ok(());
-        for control in self.controls[..self.attempted.load(Ordering::Acquire)]
+        let rearmed = self.rearmed.load(Ordering::Acquire);
+        for (i, control) in self.controls[..self.checked.load(Ordering::Acquire)]
             .iter()
+            .enumerate()
             .rev()
         {
-            if let Err(error) = control.restore(link) {
+            if let Err(error) = control.restore(link, rearmed & (1 << i) != 0) {
                 status = Err(error);
             }
         }
         if status.is_ok() {
-            self.attempted.store(0, Ordering::Release);
+            self.checked.store(0, Ordering::Release);
+            self.rearmed.store(0, Ordering::Release);
         }
         status
     }
@@ -352,6 +413,9 @@ impl Plan {
 
 pub(super) struct Lease(Arc<Plan>);
 impl Lease {
+    pub fn needs_restore(&self) -> bool {
+        self.0.needs_restore()
+    }
     pub fn prepare(selection: Assignments) -> Result<Self, String> {
         let first = battery::with_device(selection.device, |link| {
             Plan::connect(link, selection.clone())
@@ -387,19 +451,30 @@ impl Lease {
             .find(|item| item.key.cid == cid)
             .map(|item| item.key.binding)
     }
-    pub fn enable(&self, stop: Arc<AtomicBool>) -> Result<(), String> {
-        let plan = self.0.clone();
-        battery::with_device(plan.device, move |link| {
-            plan.enable(link, || {
-                if stop.load(Ordering::Acquire) {
-                    return Err("Startup cancelled.".into());
-                }
-                check_owner()
-            })
-        })
+    pub fn enable(&self, signals: &Signals) -> Result<(), String> {
+        let plan = &self.0;
+        battery::with_device(plan.device, |link| plan.enable(link, || ready(signals)))
     }
-    pub fn restore(&mut self) -> Result<(), String> {
-        if self.0.attempted.load(Ordering::Acquire) == 0 {
+    pub fn recheck(&self, resume: bool, signals: &Signals) -> Result<bool, String> {
+        let mut attempted = false;
+        let result = battery::with_device(self.device(), |link| {
+            self.0.recheck(link, resume, || {
+                ready(signals)?;
+                attempted = true;
+                Ok(())
+            })
+        });
+        // An uncertain change must never be treated as a missed read.
+        if attempted {
+            result.map_err(|e| format!("Could not restore device controls. {e}"))
+        } else {
+            result
+        }
+    }
+    pub fn restore(&self) -> Result<(), String> {
+        // A purely borrowed stream has no temporary changes to undo. It
+        // may be asleep or unplugged by the time SideKey is paused.
+        if !self.needs_restore() {
             return Ok(());
         }
         // A battery refresh may hold the transport just as the user pauses.
@@ -437,16 +512,23 @@ impl Lease {
                 feature: 9,
             },
             controls,
-            attempted: AtomicUsize::new(0),
+            checked: AtomicUsize::new(0),
+            rearmed: AtomicUsize::new(0),
         }))
     }
+}
+fn ready(signals: &Signals) -> Result<(), String> {
+    check_owner()?;
+    if signals.interrupted() {
+        return Err("Startup cancelled.".into());
+    }
+    Ok(())
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         // Fallback for unwinding or an interrupted startup. Normal shutdown
         // performs the same verification explicitly before reporting success.
-        if std::thread::panicking() && self.0.attempted.load(Ordering::Acquire) != 0 && !cfg!(test)
-        {
+        if std::thread::panicking() && self.needs_restore() && !cfg!(test) {
             let _ = self.restore();
         }
     }
@@ -658,6 +740,88 @@ mod tests {
         }
     }
     #[test]
+    fn borrowed_thumb_only_owes_restoration_after_a_verified_idle_reset() {
+        let mut selection = mouse();
+        selection.requested.retain(|key| key.cid == THUMB);
+        let mut link = Mock::new(&selection);
+        link.state.get_mut(&THUMB).unwrap()[..6].copy_from_slice(&THUMB_STREAM);
+        let plan = Plan::connect(&mut link, selection).unwrap();
+        plan.enable(&mut link, || Ok(())).unwrap();
+        assert!(!plan.needs_restore());
+        assert!(link.writes.is_empty());
+        assert!(plan.recheck(&mut link, true, || panic!()).unwrap());
+        link.state.get_mut(&THUMB).unwrap()[2] = 0;
+        assert!(!plan.recheck(&mut link, false, || panic!()).unwrap());
+        assert!(!plan.needs_restore());
+        link.lose_ack = Some(THUMB);
+        assert!(plan.recheck(&mut link, true, || Ok(())).is_err());
+        assert!(plan.needs_restore());
+        plan.restore(&mut link).unwrap();
+        assert!(!plan.needs_restore());
+        assert_eq!(link.writes, [(THUMB, 0x33), (THUMB, 0x22)]);
+    }
+
+    #[test]
+    fn recheck_only_rearms_idle_controls_and_restores_newly_owned_streams() {
+        let mut link = Mock::new(&mouse());
+        link.state.get_mut(&THUMB).unwrap()[..6].copy_from_slice(&THUMB_STREAM);
+        let plan = Plan::connect(&mut link, mouse()).unwrap();
+        plan.enable(&mut link, || Ok(())).unwrap();
+        assert!(plan.recheck(&mut link, true, || panic!()).unwrap());
+        assert_eq!(link.writes, [(TOP, 3)]);
+
+        // Simulate a power cycle that clears a borrowed thumb diversion only.
+        link.state.get_mut(&THUMB).unwrap()[2] = 0;
+        assert!(!plan.recheck(&mut link, false, || panic!()).unwrap());
+        assert!(plan
+            .recheck(&mut link, true, || Err("Paused".into()))
+            .is_err());
+        assert_eq!(link.writes, [(TOP, 3)]);
+        assert!(plan.recheck(&mut link, true, || Ok(())).unwrap());
+        assert!(plan.recheck(&mut link, true, || panic!()).unwrap());
+        assert_eq!(link.writes, [(TOP, 3), (THUMB, 0x33)]);
+        plan.restore(&mut link).unwrap();
+        assert_eq!(
+            link.writes,
+            [(TOP, 3), (THUMB, 0x33), (TOP, 2), (THUMB, 0x22)]
+        );
+        assert_eq!(link.state[&THUMB][2], 0);
+        assert_eq!(link.state[&THUMB][5], 1);
+    }
+
+    #[test]
+    fn reconnect_refuses_slot_and_mapping_drift_before_any_write() {
+        let mut link = Mock::new(&mouse());
+        let plan = Plan::connect(&mut link, mouse()).unwrap();
+        plan.enable(&mut link, || Ok(())).unwrap();
+        link.writes.clear();
+        link.state.get_mut(&THUMB).unwrap()[2] = 0;
+        link.address.slot += 1;
+        assert!(plan.recheck(&mut link, true, || panic!()).is_err());
+        link.address.slot -= 1;
+        link.state.get_mut(&TOP).unwrap()[2] = 5;
+        assert!(plan.recheck(&mut link, true, || panic!()).is_err());
+        assert!(link.writes.is_empty());
+        assert!(plan.restore(&mut link).is_err());
+        assert!(link.writes.is_empty());
+    }
+
+    #[test]
+    fn reconnect_tracks_an_unacknowledged_change_for_shutdown() {
+        let mut link = Mock::new(&mouse());
+        let plan = Plan::connect(&mut link, mouse()).unwrap();
+        let original = link.state.clone();
+        plan.enable(&mut link, || Ok(())).unwrap();
+        link.writes.clear();
+        link.state.get_mut(&TOP).unwrap()[2] = 0;
+        link.lose_ack = Some(TOP);
+        assert!(plan.recheck(&mut link, true, || Ok(())).is_err());
+        plan.restore(&mut link).unwrap();
+        assert_eq!(link.writes, [(TOP, 3), (TOP, 2), (THUMB, 0x22)]);
+        assert_eq!(link.state, original);
+    }
+
+    #[test]
     fn idle_thumb_preserves_extended_byte_on_enable_and_restore() {
         let mut link = Mock::new(&mouse());
         link.state.get_mut(&THUMB).unwrap()[..6].copy_from_slice(&[0, 0xc3, 0, 0, 0xc3, 1]);
@@ -690,6 +854,7 @@ mod tests {
         let plan = Plan::connect(&mut link, keys()).unwrap();
         assert!(plan.enable(&mut link, || Err("Owner".into())).is_err());
         plan.enable(&mut link, || Ok(())).unwrap();
+        assert!(!plan.needs_restore());
         plan.restore(&mut link).unwrap();
         assert_eq!(link.state, old);
         plan.enable(&mut link, || Ok(())).unwrap();

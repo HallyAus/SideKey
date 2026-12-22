@@ -333,8 +333,7 @@ pub fn publish(base: &Path, cfg: &Config) -> Result<Item> {
     if !cfg.check() {
         return Err("Review the shortcuts before publishing.".into());
     }
-    let mut copy = cfg.clone();
-    copy.start = false;
+    let copy = cfg.portable();
     let data = serde_json::to_vec(&copy).map_err(|e| e.to_string())?;
     save(
         base,
@@ -514,7 +513,10 @@ pub fn profiles(base: &Path, item: &Item, start: bool) -> Result<Config> {
     if !cfg.check() {
         return Err(BAD.into());
     }
-    cfg.start = start;
+    cfg.retain_local(&Config {
+        start,
+        ..Default::default()
+    });
     Ok(cfg)
 }
 pub fn receive_file(base: &Path, item: &Item, target: &Path) -> Result<()> {

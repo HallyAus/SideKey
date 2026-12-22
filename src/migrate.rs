@@ -209,11 +209,12 @@ pub fn draft(
         } else {
             info.gesture.as_str()
         };
-        // The tap and motion table is shared by every gesture trigger. Never
-        // edit it to fit one button or activate an unrelated custom gesture.
+        // Thumb gestures also use any app-specific overrides. Never activate
+        // unrelated customised directions when importing a desktop mapping.
         if thumb == "Virtual desktops"
             && cfg.special.thumb.action == 0
             && (lookup(&prefs.mouse, "Gesture tap").is_some_and(|tap| tap != "Task View")
+                || cfg.profiles.iter().any(|p| p.gestures.is_some())
                 || cfg
                     .gestures
                     .iter()
@@ -338,6 +339,10 @@ mod tests {
         info.gesture = "Virtual desktops".into();
         let mut cfg = Config::default();
         cfg.gestures[2] = Binding::preset(6);
+        assert!(draft(&cfg, &info, &Preferences::default()).is_err());
+        cfg.gestures = Default::default();
+        let app = cfg.add_app(r"C:\Example.exe".into()).unwrap();
+        cfg.set_gesture(app, 1, Binding::preset(5));
         assert!(draft(&cfg, &info, &Preferences::default()).is_err());
         let prefs = Preferences {
             mouse: rows(&[("Gesture tap", "Custom action")]),

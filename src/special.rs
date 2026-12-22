@@ -6,6 +6,7 @@
 
 mod controls;
 mod events;
+mod recovery;
 #[cfg(test)]
 mod verify;
 mod wait;
@@ -33,6 +34,7 @@ use windows_sys::Win32::{
 
 pub const EVENT: u32 = WM_APP + 53;
 pub const FAILED: u32 = WM_APP + 54;
+pub const STATUS: u32 = WM_APP + 68;
 
 // Stable ordering for settings.json, independent of the firmware's row ordering.
 pub const KEYS: [&str; 17] = [
@@ -98,7 +100,7 @@ fn conflicting(name: &str) -> bool {
 }
 
 // Inspect just the image names. Never stop, suspend, or change the vendor software.
-fn check_owner() -> Result<(), String> {
+pub(crate) fn check_owner() -> Result<(), String> {
     const UNKNOWN: &str = "Windows could not check for competing button software.";
     // SAFETY: PROCESSENTRY32W is sized for the W APIs. Only the snapshot owns a handle.
     unsafe {
@@ -158,15 +160,74 @@ fn target() -> usize {
 // A save or a resume can replace the listener while Windows still has
 // messages queued for its predecessor. Keep actions in the owning listener,
 // and let Windows messages wake only that instance of the receiver.
+type Action = (Binding, usize, Option<usize>);
+
+#[derive(Default)]
+struct Signals {
+    stop: AtomicBool,
+    wake: AtomicBool,
+    cancel_check: AtomicBool,
+    // One writer (the listener). Odd generations are online. An offline
+    // transition invalidates only messages from that particular device.
+    generation: [AtomicUsize; 2],
+}
+
+impl Signals {
+    fn interrupted(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+            || self.wake.load(Ordering::Acquire)
+            || self.cancel_check.load(Ordering::Acquire)
+    }
+    fn online(&self, device: usize) -> bool {
+        self.generation[device].load(Ordering::Acquire) & 1 != 0
+    }
+    fn set(&self, device: usize, online: bool) -> bool {
+        if self.online(device) == online {
+            return false;
+        }
+        self.generation[device].fetch_add(1, Ordering::AcqRel);
+        true
+    }
+}
+
+struct Message {
+    action: Action,
+    device: usize,
+    generation: usize,
+}
+
 struct Delivery {
     window: usize,
     id: usize,
-    tx: mpsc::SyncSender<(Binding, usize)>,
+    tx: mpsc::SyncSender<Message>,
+    signals: Arc<Signals>,
 }
 
 struct Inbox {
     id: usize,
-    rx: mpsc::Receiver<(Binding, usize)>,
+    rx: mpsc::Receiver<Message>,
+    signals: Arc<Signals>,
+}
+
+impl Delivery {
+    fn status(&self, device: usize, online: bool) {
+        if self.signals.set(device, online) && !cfg!(test) {
+            // SAFETY: Only the owning listener ID is passed to the UI.
+            unsafe {
+                PostMessageW(self.window as HWND, STATUS, self.id, 0);
+            }
+        }
+    }
+    fn queue(&self, device: usize, action: Action) -> bool {
+        let generation = self.signals.generation[device].load(Ordering::Acquire);
+        self.tx
+            .try_send(Message {
+                device,
+                generation,
+                action,
+            })
+            .is_ok()
+    }
 }
 
 impl Inbox {
@@ -174,141 +235,64 @@ impl Inbox {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(32);
-        (Self { id, rx }, Delivery { window, id, tx })
+        let signals = Arc::new(Signals::default());
+        (
+            Self {
+                id,
+                rx,
+                signals: signals.clone(),
+            },
+            Delivery {
+                window,
+                id,
+                tx,
+                signals,
+            },
+        )
     }
-    fn next(&self, id: usize) -> Option<(Binding, usize)> {
+    fn next(&self, id: usize) -> Option<Action> {
         if self.id != id {
             return None;
         }
-        self.rx.try_recv().ok()
+        let msg = self.rx.try_recv().ok()?;
+        (msg.generation & 1 != 0
+            && self.signals.generation[msg.device].load(Ordering::Acquire) == msg.generation
+            && !self.signals.wake.load(Ordering::Acquire)
+            && !self.signals.stop.load(Ordering::Acquire))
+        .then_some(msg.action)
     }
-}
-
-fn listen(
-    mut stream: battery::Notifications,
-    plans: &[Lease],
-    gestures: Buttons,
-    notify: &Delivery,
-    stop: &AtomicBool,
-) -> Result<(), String> {
-    let mut state = events::Buttons::default();
-    let mut checked = Instant::now();
-    let mut early_timeouts = 0;
-    while !stop.load(Ordering::Acquire) {
-        if checked.elapsed() >= Duration::from_secs(2) {
-            check_owner()?;
-            checked = Instant::now();
-        }
-        let before = Instant::now();
-        let frame = stream.read(Duration::from_millis(200))?;
-        if frame.is_none() && before.elapsed() < Duration::from_millis(5) {
-            // A disconnected receiver must never turn into a hot polling loop.
-            early_timeouts += 1;
-            if early_timeouts >= 3 {
-                return Err("The Bolt receiver stopped responding.".into());
-            }
-            thread::sleep(Duration::from_millis(40));
-        } else {
-            early_timeouts = 0;
-        }
-        let Some(frame) = frame else {
-            continue;
-        };
-        let Some(plan) = plans.iter().find(|p| p.address().matches(&frame)) else {
-            continue;
-        };
-        if frame[3] != 0 && frame[3] != 0x10 {
-            continue;
-        }
-        if let Some((binding, hwnd)) =
-            state.process(plan, frame, gestures, target(), Instant::now())
-        {
-            // Do not send even one duplicate action if the vendor agent starts
-            // in the interval between periodic ownership checks.
-            check_owner()?;
-            checked = Instant::now();
-            if stop.load(Ordering::Acquire) || target() != hwnd {
-                continue;
-            }
-            // Never block shutdown waiting for a busy UI to drain the queue.
-            if notify.tx.try_send((binding, hwnd)).is_err()
-                || unsafe { PostMessageW(notify.window as HWND, EVENT, notify.id, 0) } == 0
-            {
-                return Err("SideKey could not deliver the device action.".into());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn run(
-    cfg: Special,
-    gestures: Buttons,
-    notify: &Delivery,
-    stop: Arc<AtomicBool>,
-    started: &mut Option<mpsc::Sender<Result<(), String>>>,
-) -> Result<(), String> {
-    check_owner()?;
-    let mut plans = Vec::new();
-    // Complete *all* read-only capability checks before changing either peripheral.
-    for assignment in Assignments::requested(&cfg) {
-        if stop.load(Ordering::Acquire) {
-            return Err("Startup cancelled.".into());
-        }
-        let plan = Lease::prepare(assignment)?;
-        if plans
-            .iter()
-            .any(|other: &Lease| other.address().slot == plan.address().slot)
-        {
-            return Err("Two devices resolved to the same Bolt slot.".into());
-        }
-        plans.push(plan);
-    }
-    let stream = battery::open_notifications()?;
-    let result = (|| {
-        for plan in &plans {
-            plan.enable(stop.clone())?;
-        }
-        check_owner()?;
-        started
-            .take()
-            .unwrap()
-            .send(Ok(()))
-            .map_err(|_| "Startup cancelled.".to_string())?;
-        listen(stream, &plans, gestures, notify, &stop)
-    })();
-    // Restore only temporary flags we actually set, and only if ownership
-    // still matches. Attempt every device even if one has gone to sleep.
-    let mut restored = true;
-    for plan in plans.iter_mut().rev() {
-        if plan.restore().is_err() {
-            restored = false;
-        }
-    }
-    if !restored {
-        return Err("SideKey couldn’t verify button recovery. Power-cycle any affected device if its normal actions haven’t returned.".into());
-    }
-    result
 }
 
 pub struct Service {
     owner: HWND,
     inbox: Inbox,
-    stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<(), String>>>,
 }
 impl Service {
     pub fn owns(&self, id: usize) -> bool {
         self.inbox.id == id
     }
-    pub fn next_action(&self, id: usize) -> Option<(Binding, usize)> {
+    pub fn next_action(&self, id: usize) -> Option<Action> {
         if !self.running() {
             return None;
         }
         self.inbox.next(id)
     }
     pub fn running(&self) -> bool {
-        !self.stop.load(Ordering::Acquire) && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        !self.inbox.signals.stop.load(Ordering::Acquire)
+            && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+    pub fn wake(&self) {
+        self.inbox.signals.wake.store(true, Ordering::Release);
+        if let Some(worker) = &self.thread {
+            worker.thread().unpark();
+        }
+    }
+    pub fn online(&self) -> [bool; 2] {
+        if !self.running() || self.inbox.signals.wake.load(Ordering::Acquire) {
+            return [false; 2];
+        }
+        std::array::from_fn(|i| self.inbox.signals.online(i))
     }
     pub fn start_with_gestures(
         cfg: &Special,
@@ -327,19 +311,17 @@ impl Service {
             return Err("Device assignments require an active SideKey window.".into());
         }
         let cfg = cfg.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let cancelled = stop.clone();
         let (inbox, delivery) = Inbox::pair(notify as usize);
         let (tx, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("SideKey buttons".into())
             .spawn(move || {
                 let mut start = Some(tx);
-                let result = run(cfg, gestures, &delivery, cancelled.clone(), &mut start);
+                let result = recovery::run(cfg, gestures, &delivery, &mut start);
                 if let Err(reason) = &result {
                     if let Some(tx) = start {
                         let _ = tx.send(Err(reason.clone()));
-                    } else if !cancelled.load(Ordering::Acquire) {
+                    } else if !delivery.signals.stop.load(Ordering::Acquire) {
                         // SAFETY: message carries no pointer. The window owns this service.
                         unsafe {
                             PostMessageW(delivery.window as HWND, FAILED, delivery.id, 0);
@@ -352,14 +334,13 @@ impl Service {
         let service = Service {
             owner: notify,
             inbox,
-            stop,
             thread: Some(worker),
         };
         let started = Instant::now();
         let mut progress = wait::Progress::new(notify, false);
         loop {
             if started.elapsed() >= Duration::from_secs(20) {
-                service.stop.store(true, Ordering::Release);
+                service.inbox.signals.stop.store(true, Ordering::Release);
                 return Err("Timed out while checking the Logitech controls.".into());
             }
             match rx.try_recv() {
@@ -380,8 +361,9 @@ impl Service {
         self.shutdown()
     }
     fn shutdown(&mut self) -> Result<(), String> {
-        self.stop.store(true, Ordering::Release);
+        self.inbox.signals.stop.store(true, Ordering::Release);
         if let Some(worker) = self.thread.take() {
+            worker.thread().unpark();
             let mut progress = wait::Progress::new(self.owner, true);
             while !worker.is_finished() {
                 progress.idle();
@@ -408,15 +390,38 @@ mod tests {
     fn a_retired_listener_cannot_dispatch_or_consume_a_replacement_action() {
         let (old, previous) = Inbox::pair(1);
         let (new, current) = Inbox::pair(1);
-        previous.tx.try_send((Binding::preset(3), 42)).unwrap();
-        let action = (Binding::preset(4), 43);
-        current.tx.try_send(action).unwrap();
+        previous.signals.set(0, true);
+        current.signals.set(0, true);
+        assert!(previous.queue(0, (Binding::preset(3), 42, None)));
+        let action = (Binding::preset(4), 43, Some(2));
+        assert!(current.queue(0, action));
         drop(old);
         assert_ne!(previous.id, current.id);
-        assert!(previous.tx.try_send(action).is_err());
+        assert!(!previous.queue(0, action));
         assert_eq!(new.next(previous.id), None);
         assert_eq!(new.next(current.id), Some(action));
         assert_eq!(new.next(current.id), None);
+    }
+    #[test]
+    fn reconnect_invalidates_only_the_lost_device_and_wake_discards_pending_events() {
+        let (inbox, delivery) = Inbox::pair(1);
+        let a = (Binding::preset(3), 42, Some(0));
+        let b = (Binding::preset(4), 43, None);
+        delivery.signals.set(0, true);
+        delivery.signals.set(1, true);
+        assert!(delivery.queue(0, a));
+        assert!(delivery.queue(1, b));
+        delivery.signals.set(0, false);
+        delivery.signals.set(0, true);
+        assert_eq!(inbox.next(delivery.id), None);
+        assert_eq!(inbox.next(delivery.id), Some(b));
+        assert!(delivery.queue(0, a));
+        delivery.signals.wake.store(true, Ordering::Release);
+        assert_eq!(inbox.next(delivery.id), None);
+        delivery.signals.wake.store(false, Ordering::Release);
+        assert!(delivery.queue(0, a));
+        delivery.signals.stop.store(true, Ordering::Release);
+        assert_eq!(inbox.next(delivery.id), None);
     }
     #[test]
     fn opt_in_only() {

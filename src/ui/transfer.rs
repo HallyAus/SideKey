@@ -122,7 +122,8 @@ impl App {
             Some(Ok(Finished::ListUnavailable))=>self.prompt("Saved to the local OneDrive folder. The recent list is unavailable. Refresh the list after OneDrive syncs."),
             Some(Ok(Finished::Profile(cfg)))=>{
                 if self.page.get()==SHARING&&msg(self.h,&format!("Load {} profiles into the editor? This replaces unsaved edits. Only load your own trusted profiles. Review actions before saving. Sign-in preferences will stay unchanged.",cfg.profiles.len()),MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES{
-                    let mut new=*cfg;new.start=self.edit.borrow().start;
+                    let mut new=*cfg;
+                    new.retain_local(&self.edit.borrow());
                     self.edit.replace(new);
                     self.refresh(0);
                     self.page(HOME);

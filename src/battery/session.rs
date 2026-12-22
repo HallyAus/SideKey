@@ -153,7 +153,6 @@ impl<'a> Session<'a> {
     pub(crate) fn reporting_may_have_changed(error: &str) -> bool {
         error == TIMEOUT
     }
-    #[cfg(test)]
     pub(crate) fn reserve_restore_time(&mut self) {
         self.end = Instant::now() + Duration::from_secs(10);
     }
