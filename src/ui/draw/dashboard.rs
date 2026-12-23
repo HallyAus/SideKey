@@ -4,37 +4,50 @@ use crate::battery_history::Trend;
 impl Canvas<'_> {
     unsafe fn level_card(&self, i: usize, trend: Option<&Trend>, failed: bool) {
         let a = self.app;
-        let x = 55;
-        let y = 80 + 139 * i as i32;
+        let x = 24;
+        let y = 76 + 142 * i as i32;
         let r = |u, v, w, h| self.rect(x + u, y + v, w, h);
         let name = if i == 0 { a.mouse_name() } else { a.key_name() };
         let level = a.batteries.get()[i];
         let colour = if level.is_some_and(|v| v <= 15) {
-            rgb(0xffb76a)
+            AMBER
         } else {
             MINT
         };
-        self.round(r(0, 0, 421, 126), 12, BLACK);
-        self.text(name, 2, WHITE, r(20, 11, 230, 25), DT_LEFT);
-        let label = level.map(|v| format!("{v}%")).unwrap_or_else(|| {
-            if a.reading.get() {
-                "Checking…".into()
-            } else {
-                "Unavailable".into()
-            }
-        });
+        self.surface(r(0, 0, 465, 130), 12, ROW_BG, PANEL);
+        self.glyph(
+            if i == 0 { MOUSE } else { KEYS },
+            x + 18,
+            y + 13,
+            colour,
+            ROW_BG,
+        );
+        self.text(name, 2, WHITE, r(51, 11, 224, 25), DT_LEFT);
+        let label = level
+            .map(|v| {
+                if a.cached.get() {
+                    format!("Last {v}%")
+                } else {
+                    format!("{v}%")
+                }
+            })
+            .unwrap_or_else(|| {
+                if a.reading.get() {
+                    "Checking…".into()
+                } else {
+                    "Unavailable".into()
+                }
+            });
         self.text(
             &label,
             5,
             if level.is_some() { colour } else { FAINT },
-            r(256, 9, 145, 29),
+            r(281, 9, 164, 29),
             DT_RIGHT,
         );
-        if let Some(v) = level {
-            self.round(r(20, 44, 381, 5), 3, PANEL);
-            if v > 0 {
-                self.round(r(20, 44, 381 * i32::from(v) / 100, 5), 3, colour);
-            }
+        self.round(r(20, 46, 425, 7), 4, BLACK);
+        if let Some(v) = level.filter(|&v| v > 0) {
+            self.round(r(20, 46, 425 * i32::from(v) / 100, 7), 4, colour);
         }
         let recording = a.saved.borrow().battery_history;
         let note = if !recording {
@@ -64,40 +77,52 @@ impl Canvas<'_> {
                     |v| format!("Net change   {v:+} points"),
                 ),
             },
-            _ => "Local battery readings".into(),
+            _ => "Stored on this PC when enabled".into(),
         };
         self.text(&detail, 0, FAINT, r(20, 86, 215, 21), DT_LEFT);
         if let Some(t) = trend.filter(|v| recording && v.points.len() >= 2) {
             let first = t.points[0].at;
+            for grid in [66, 88, 110] {
+                self.fill(r(267, grid, 178, 1), MID);
+            }
             let span = t.points.last().unwrap().at.saturating_sub(first).max(1);
             let points: Vec<_> = t
                 .points
                 .iter()
                 .map(|p| {
                     (
-                        x + 243 + ((p.at - first) * 155 / span) as i32,
-                        y + 106 - i32::from(p.level) * 43 / 100,
+                        x + 267 + ((p.at - first) * 178 / span) as i32,
+                        y + 110 - i32::from(p.level) * 44 / 100,
                     )
                 })
                 .collect();
-            self.stroke(&[(x + 243, y + 108), (x + 398, y + 108)], PANEL, 1);
             self.stroke(&points, colour, 2);
+            if let Some(&(u, v)) = points.last() {
+                self.round(self.rect(u - 3, v - 3, 7, 7), 4, colour);
+            }
         }
     }
 
     pub(super) unsafe fn dashboard(&self) {
         let a = self.app;
         let r = |x, y, w, h| self.rect(x, y, w, h);
-        self.text(a.tray_state(), 2, MINT, r(493, 15, 308, 31), DT_RIGHT);
+        if let Some(checked) = a.battery_time.get() {
+            self.text(
+                &format!(
+                    "Last check   {:02}/{:02}   {:02}:{:02}",
+                    checked.wDay, checked.wMonth, checked.wHour, checked.wMinute
+                ),
+                1,
+                FAINT,
+                r(493, 15, 341, 31),
+                DT_RIGHT,
+            );
+        }
         let busy = a.insights.busy.get() || a.reading.get();
         self.btn(
             if busy { 0 } else { STATS_REFRESH },
-            if busy {
-                "CHECKING…"
-            } else {
-                "↻    REFRESH"
-            },
-            r(821, 14, 137, 33),
+            if busy { "Checking…" } else { "Refresh" },
+            r(851, 13, 137, 34),
             2,
         );
         let history = a.insights.history.lock().ok();
@@ -107,18 +132,19 @@ impl Canvas<'_> {
             self.level_card(i, trend, matches!(data, Some(Err(()))));
         }
         drop(history);
-        self.round(r(55, 358, 421, 116), 12, ROW_BG);
+        self.surface(r(24, 360, 465, 126), 12, ROW_BG, PANEL);
+        self.surface(r(505, 76, 483, 410), 12, ROW_BG, PANEL);
         self.text(
-            "SIDEKEY.EXE    /    LAST 30 DAYS",
+            "SIDEKEY.EXE    ·    LAST 30 DAYS",
             4,
             MINT,
-            r(75, 370, 383, 22),
+            r(44, 376, 421, 22),
             DT_LEFT,
         );
         let usage = a.insights.traffic.lock().ok().and_then(|u| *u);
         let (sent, received) = insights::summary(usage, a.insights.busy.get());
-        self.text(&sent, 5, WHITE, r(75, 395, 383, 30), DT_LEFT);
-        self.text(&received, 0, FAINT, r(75, 431, 383, 22), DT_LEFT);
+        self.text(&sent, 5, WHITE, r(44, 403, 421, 30), DT_LEFT);
+        self.text(&received, 0, FAINT, r(44, 441, 421, 22), DT_LEFT);
         let cfg = a.edit.borrow();
         for (i, (id, title, on, first, last)) in [
             (
@@ -137,54 +163,54 @@ impl Canvas<'_> {
             ),
             (
                 INDICATORS,
-                "On-screen indicators",
+                "On screen indicators",
                 cfg.indicators,
-                "Show profile changes, battery checks and default mic",
-                "status. Meeting apps can have separate mute controls.",
+                "Show profile changes, battery levels and microphone status.",
+                "Meeting apps can use separate mute controls.",
             ),
         ]
         .into_iter()
         .enumerate()
         {
             let y = 82 + 94 * i as i32;
-            self.text(title, 5, WHITE, r(515, y, 325, 31), DT_LEFT);
+            self.text(title, 5, WHITE, r(525, y, 325, 31), DT_LEFT);
             self.btn(
                 id,
                 if on { "ON" } else { "OFF" },
-                r(876, y, 81, 30),
+                r(887, y, 81, 30),
                 if on { 1 } else { 2 },
             );
-            self.text(first, 0, FAINT, r(515, y + 34, 443, 22), DT_LEFT);
-            self.text(last, 0, FAINT, r(515, y + 55, 443, 22), DT_LEFT);
-            self.fill(r(515, y + 86, 443, 1), PANEL);
+            self.text(first, 0, FAINT, r(525, y + 34, 443, 22), DT_LEFT);
+            self.text(last, 0, FAINT, r(525, y + 55, 443, 22), DT_LEFT);
+            self.fill(r(525, y + 86, 443, 1), PANEL);
         }
         drop(cfg);
         self.text(
-            "What Windows counts",
+            "Network usage in Windows",
             2,
             WHITE,
-            r(515, 376, 440, 24),
+            r(525, 376, 440, 24),
             DT_LEFT,
         );
         self.text(
-            "SideKey reads local network totals when you open this",
+            "SideKey reads network totals when you open or refresh this page.",
             0,
             FAINT,
-            r(515, 404, 443, 21),
+            r(525, 404, 443, 21),
             DT_LEFT,
         );
         self.text(
-            "page or refresh it. Windows counts OneDrive transfers",
+            "Windows counts OneDrive transfers and browser traffic",
             0,
             FAINT,
-            r(515, 425, 443, 21),
+            r(525, 425, 443, 21),
             DT_LEFT,
         );
         self.text(
-            "and browser traffic separately. No packets are captured.",
+            "separately. SideKey does not capture packets.",
             0,
             FAINT,
-            r(515, 446, 443, 21),
+            r(525, 446, 443, 21),
             DT_LEFT,
         );
         self.footer();

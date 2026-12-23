@@ -1,18 +1,25 @@
 use super::*;
+mod chrome;
 mod dashboard;
+mod home;
 mod notices;
+#[path = "press.rs"]
+mod press;
+mod studio;
 const fn rgb(hex: u32) -> u32 {
     (hex & 255) << 16 | hex & 0xff00 | hex >> 16
 }
 
-const BG: u32 = rgb(0x191919);
-const BLACK: u32 = 0;
-const WHITE: u32 = 0xffffff;
-const PANEL: u32 = rgb(0x333333);
-const MID: u32 = rgb(0x484848);
-const ROW_BG: u32 = rgb(0x242628);
-const MINT: u32 = rgb(0x00e5ce);
-const FAINT: u32 = rgb(0xc9caca);
+const BG: u32 = rgb(0x101821);
+const BLACK: u32 = rgb(0x0c131c);
+const WHITE: u32 = rgb(0xeff5fa);
+const PANEL: u32 = rgb(0x283847);
+const MID: u32 = rgb(0x3a5164);
+const ROW_BG: u32 = rgb(0x192531);
+const MINT: u32 = rgb(0x44ead2);
+const FAINT: u32 = rgb(0xa7bbca);
+const AMBER: u32 = rgb(0xffbf78);
+const SELECTED: u32 = rgb(0x163d41);
 struct Canvas<'a> {
     dc: HDC,
     app: &'a App,
@@ -30,12 +37,12 @@ impl Canvas<'_> {
         }
     }
     unsafe fn fill(&self, r: RECT, clr: u32) {
-        let brush = CreateSolidBrush(clr);
-        FillRect(self.dc, &r, brush);
-        DeleteObject(brush);
+        SetDCBrushColor(self.dc, clr);
+        FillRect(self.dc, &r, GetStockObject(DC_BRUSH));
     }
     unsafe fn round(&self, r: RECT, radius: i32, clr: u32) {
-        let b = CreateSolidBrush(clr);
+        SetDCBrushColor(self.dc, clr);
+        let b = GetStockObject(DC_BRUSH);
         let prev = SelectObject(self.dc, b);
         let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
         RoundRect(
@@ -49,7 +56,6 @@ impl Canvas<'_> {
         );
         SelectObject(self.dc, pen);
         SelectObject(self.dc, prev);
-        DeleteObject(b);
     }
     unsafe fn text(&self, s: &str, f: usize, c: u32, mut r: RECT, align: u32) {
         let prev = SelectObject(self.dc, self.app.fonts.get()[f]);
@@ -84,358 +90,71 @@ impl Canvas<'_> {
             self.app.targets.borrow_mut().push((id, r))
         }
     }
-    unsafe fn btn(&self, id: u32, s: &str, r: RECT, kind: u8) {
-        self.target(id, r);
-        let over = id != 0 && id == self.app.hover.get();
-        let (bg, fg) = match kind {
-            1 => (if over { rgb(0x46fbe1) } else { MINT }, BLACK),
-            2 => (if over { MID } else { PANEL }, WHITE),
-            3 => (if over { MID } else { BLACK }, WHITE),
-            _ => (
-                if over { PANEL } else { BG },
-                if over { MINT } else { WHITE },
-            ),
-        };
-        self.round(r, if kind == 1 { 14 } else { 5 }, bg);
-        self.text(s, 4, fg, r, DT_CENTER)
-    }
-    unsafe fn battery(&self, i: usize, x: i32, y: i32) {
-        let r = self.rect(x - 55, y, 110, 27);
-        self.round(r, 4, BLACK);
-        let pct = self.app.batteries.get()[i];
-        let v = match pct {
-            Some(p) => format!(
-                "{}{}%   •   Bolt",
-                if self.app.cached.get() { "Last " } else { "" },
-                p
-            ),
-            None if self.app.device.receiver_present => "Bolt receiver".into(),
-            _ => "Saved profile".into(),
-        };
-        self.text(
-            &v,
-            4,
-            if pct.is_some() { rgb(0x96ec6b) } else { FAINT },
-            r,
-            DT_CENTER,
-        );
-    }
-    unsafe fn home(&self) {
-        let r = |a, b, c, d| self.rect(a, b, c, d);
-        let mut time = SYSTEMTIME::default();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time);
-        let title = match time.wHour {
-            5..=11 => "Good Morning",
-            12..=16 => "Good Afternoon",
-            _ => "Good Evening",
-        };
-        self.text(title, 3, WHITE, r(27, 8, 330, 43), DT_LEFT);
-        self.btn(
-            ACTIONS_EDITOR,
-            "◉   RING  +  SMART ACTIONS",
-            r(261, 15, 243, 31),
-            0,
-        );
-        self.btn(PRESENT, "✧   SPOTLIGHT", r(512, 15, 116, 31), 0);
-        self.btn(SETTINGS, "⚙    SETTINGS", r(876, 15, 112, 31), 0);
-        self.btn(
-            PAUSE,
-            if self.app.resume_pending.get() {
-                "CANCEL"
-            } else if self.app.paused.get() {
-                "▷   RESUME"
-            } else {
-                "Ⅱ   PAUSE"
-            },
-            r(764, 15, 102, 31),
-            0,
-        );
-        self.fill(r(870, 22, 1, 18), MID);
-        self.btn(
-            REFRESH,
-            if self.app.reading.get() {
-                "READING…"
-            } else {
-                "↻   REFRESH"
-            },
-            r(644, 15, 108, 31),
-            0,
-        );
-        for (i, (id, art, rect, card, x, name)) in [
-            (
-                MOUSE,
-                art::FRONT,
-                r(183, 185, 114, 169),
-                r(119, 113, 241, 322),
-                240,
-                self.app.mouse_name(),
-            ),
-            (
-                KEYS,
-                art::BOARD,
-                r(405, 194, 476, 145),
-                r(382, 113, 523, 322),
-                643,
-                self.app.key_name(),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            self.target(id, card);
-            let over = self.app.hover.get() == id;
-            if over {
-                self.round(card, 16, rgb(0x222222));
-            }
-            self.text(
-                name,
-                5,
-                if over { MINT } else { WHITE },
-                r(x - 118, 125, 236, 34),
-                DT_CENTER,
-            );
-            art::put(self.dc, art, rect);
-            self.battery(i, x, 380);
-        }
-        self.btn(INSIGHTS, "▥   BATTERY & PRIVACY", r(98, 447, 210, 37), 2);
-        self.btn(SHARING, "⇄   SHARE & SYNC", r(324, 447, 186, 37), 2);
-        self.btn(PACKS, "▦   ACTION PACKS", r(526, 447, 186, 37), 2);
-        self.btn(TOOLS, "⚙   DEVICE TOOLS", r(728, 447, 186, 37), 2);
-        self.footer();
-    }
-    unsafe fn footer(&self) {
-        let a = self.app;
-        let r = |x, y, w, h| self.rect(x, y, w, h);
-        let p = a.page.get();
-        if matches!(
-            p,
-            MOUSE
-                | KEYS
-                | DEVICE
-                | KEYINFO
-                | POINTING
-                | M_HW
-                | K_HW
-                | M_SWITCH
-                | K_SWITCH
-                | SPECIAL_KEYS
-        ) {
-            self.battery(
-                usize::from(matches!(p, KEYS | KEYINFO | SPECIAL_KEYS | K_HW | K_SWITCH)),
-                87,
-                510,
-            );
-        }
-        let status = if a.dirty() {
-            "Unsaved changes"
-        } else if a.resume_pending.get() {
-            "Resume pending"
-        } else if a.paused.get() {
-            "Shortcuts paused"
-        } else {
-            a.status.get()
-        };
-        self.text(status, 0, MINT, r(166, 507, 178, 32), DT_LEFT);
-        if status != a.status.get() {
-            self.text(a.status.get(), 0, WHITE, r(345, 507, 201, 32), DT_LEFT)
-        }
-        if a.dirty() {
-            self.btn(REVERT, "Discard edits", r(555, 504, 114, 34), 0);
-            self.btn(SAVE, "SAVE CHANGES", r(815, 503, 159, 36), 1);
-        }
-        if matches!(p, MOUSE | KEYS | GESTURES | SPECIAL_KEYS) {
-            let reset = if p == GESTURES && a.index.get() != 0 {
-                "Use All apps"
-            } else {
-                "Reset defaults"
-            };
-            self.btn(RESET, reset, r(677, 504, 121, 34), 0);
-        }
-    }
-    unsafe fn nav(&self) {
-        let a = self.app;
-        let p = a.page.get();
-        let r = |x, y, w, h| self.rect(x, y, w, h);
-        self.btn(BACK, "", r(14, 10, 39, 37), 0);
-        self.stroke(&[(38, 23), (31, 30), (38, 37)], WHITE, 2);
-        self.stroke(&[(31, 30), (44, 30)], WHITE, 2);
-        let kb = matches!(p, KEYS | KEYINFO | SPECIAL_KEYS | K_HW | K_SWITCH);
-        let title = if p == SHARING {
-            "Share & sync"
-        } else if p == INSIGHTS {
-            "Battery & privacy"
-        } else if p == ALERTS {
-            "Notifications"
-        } else if p == TOOLS {
-            "Device tools"
-        } else if p == PRESENT {
-            "Spotlight"
-        } else if p == SETTINGS {
-            "Settings"
-        } else if kb {
-            a.key_name()
-        } else {
-            a.mouse_name()
-        };
-        self.text(title, 3, WHITE, r(56, 7, 315, 45), DT_LEFT);
-        if matches!(p, MOUSE | KEYS | GESTURES) {
-            let mut x = if a.slot.get().is_some() { 660 } else { 995 };
-            self.btn(ADD, "＋   ADD APPLICATION", r(x - 174, 13, 170, 32), 0);
-            x -= 178;
-            self.fill(r(x, 19, 1, 19), MID);
-            let name = a.edit.borrow().profiles[a.index.get()].name();
-            self.btn(
-                PROFILE,
-                &format!("▦   {name}   ▾"),
-                r(x - 151, 13, 141, 32),
-                0,
-            );
-            self.fill(r(x - 105, 46, 49, 2), MINT);
-            if a.index.get() != 0 {
-                self.btn(REMOVE, "Remove profile", r(x - 143, 51, 128, 26), 2);
-            }
-        }
-        if matches!(p, SETTINGS | PRESENT | SHARING | TOOLS | INSIGHTS | ALERTS)
-            || a.slot.get().is_some()
-        {
-            return;
-        }
-        let menu: &[(u32, &str, &str)] = if kb {
-            &[
-                (KEYS, "⌨", "KEYS"),
-                (SPECIAL_KEYS, "✦", "SPECIAL KEYS"),
-                (K_HW, "☼", "KEYBOARD"),
-                (K_SWITCH, "⇄", "EASY-SWITCH"),
-                (KEYINFO, "⚙", "DEVICE DETAILS"),
-            ]
-        } else {
-            &[
-                (MOUSE, "☷", "BUTTONS"),
-                (POINTING, "↕", "POINT AND SCROLL"),
-                (GESTURES, "✣", "GESTURES"),
-                (M_HW, "☷", "MOUSE SETTINGS"),
-                (M_SWITCH, "⇄", "EASY-SWITCH"),
-                (DEVICE, "⚙", "DEVICE DETAILS"),
-            ]
-        };
-        for (i, &(id, symbol, name)) in menu.iter().enumerate() {
-            let y = 274 - (menu.len() as i32 * 43) / 2 + i as i32 * 43;
-            let label = r(24, y, 185, 34);
-            self.target(id, label);
-            let active = p == id;
-            if active {
-                self.round(label, 5, MINT);
-            } else if a.hover.get() == id {
-                self.round(label, 5, PANEL);
-            }
-            let fg = if active { BLACK } else { WHITE };
-            self.text(symbol, 5, fg, r(32, y, 28, 34), DT_CENTER);
-            self.text(name, 4, fg, r(66, y, 138, 34), DT_LEFT);
-        }
-    }
     unsafe fn mouse(&self) {
         let a = self.app;
-        let x = if a.slot.get().is_some() { 368 } else { 551 };
+        let open = a.slot.get().is_some();
+        let x = if open { 337 } else { 615 };
         let r = |l, y, w, h| self.rect(x + l, y, w, h);
+        self.text(
+            "Select a button to change its action.",
+            1,
+            FAINT,
+            r(-300, 75, 600, 29),
+            DT_CENTER,
+        );
         art::put(self.dc, art::MOUSE, r(-101, 118, 202, 326));
+        // The first two coordinates are the physical centres on the side view.
+        // Place callouts clear of the device so none of its switches are hidden.
         let boxes = [
-            (ROW, -10, 310, -78, 350, 126, "Back button", "Back"),
-            (
-                ROW + 1,
-                -30,
-                258,
-                -198,
-                232,
-                146,
-                "Forward button",
-                "Forward",
-            ),
-            (
-                ROW + 2,
-                43,
-                172,
-                65,
-                147,
-                147,
-                "Wheel button",
-                "Middle click",
-            ),
-            (
-                ROW + 3,
-                -6,
-                260,
-                49,
-                246,
-                155,
-                "Thumb wheel left",
-                "Scroll left",
-            ),
-            (
-                ROW + 4,
-                10,
-                284,
-                49,
-                303,
-                155,
-                "Thumb wheel right",
-                "Scroll right",
-            ),
-            (
-                ROW + 5,
-                -84,
-                302,
-                -253,
-                285,
-                148,
-                "Thumb button",
-                "Desktop gestures",
-            ),
-            (
-                ROW + 6,
-                58,
-                229,
-                80,
-                199,
-                154,
-                "Top button",
-                "Shift wheel mode",
-            ),
+            (-10, 310, -309, 350, "Back button"),
+            (-30, 258, -309, 179, "Forward button"),
+            (43, 172, 127, 132, "Wheel button"),
+            (-6, 260, 127, 274, "Thumb wheel left"),
+            (10, 284, 127, 345, "Thumb wheel right"),
+            (-84, 302, -309, 265, "Thumb button"),
+            (58, 229, 127, 203, "Top button"),
         ];
-        for (i, (id, mx, my, l, y, w, label, default)) in boxes.iter().copied().enumerate() {
+        for (i, (mx, my, l, y, label)) in boxes.into_iter().enumerate() {
+            let id = ROW + i as u32;
             let active =
                 a.hover.get() == id || a.slot.get() == Some(i) || a.preview.get() == Some(i);
-            let color = if active { MINT } else { WHITE };
-            let v = a.binding(i);
-            let label_text = a.label(v);
-            let value = if v.action != 0 {
-                label_text.as_str()
-            } else if i < 5 {
-                DEFAULTS.get(i).copied().unwrap_or(default)
+            let ink = if active { MINT } else { FAINT };
+            let edge = if l < 0 { l + 182 } else { l };
+            let joint = if l < 0 { -110 } else { 110 };
+            let b = a.binding(i);
+            let configured = a.label(b);
+            let value = if b.action != 0 {
+                configured.as_str()
             } else {
-                "Device default"
+                DEFAULTS.get(i).copied().unwrap_or("Device default")
             };
-            let bounds = r(l, y, w, 45);
-            self.target(id, bounds);
-            self.target(id, r(mx - 8, my - 8, 16, 16));
-            self.round(r(mx - 5, my - 5, 11, 11), 6, color);
-            self.round(
-                r(mx - 3, my - 3, 7, 7),
-                4,
-                if active { MINT } else { rgb(0x414347) },
+            self.stroke(
+                &[(x + mx, my), (x + joint, y + 26), (x + edge, y + 26)],
+                ink,
+                if active { 2 } else { 1 },
             );
-            self.round(bounds, 4, if active { MINT } else { BLACK });
+            self.target(id, r(mx - 9, my - 9, 19, 19));
+            self.round(r(mx - 6, my - 6, 13, 13), 7, BLACK);
+            self.round(r(mx - 4, my - 4, 9, 9), 5, ink);
+            self.tile(id, r(l, y, 182, 53), 9, active);
             self.text(
                 label,
                 0,
                 if active { BLACK } else { FAINT },
-                r(l + 9, y + 3, w - 17, 17),
+                r(l + 13, y + 4, 158, 19),
                 DT_LEFT,
             );
             self.text(
                 value,
                 2,
-                if active { BLACK } else { WHITE },
-                r(l + 9, y + 19, w - 17, 22),
+                if active {
+                    BLACK
+                } else if b.action == 0 {
+                    WHITE
+                } else {
+                    MINT
+                },
+                r(l + 13, y + 23, 158, 23),
                 DT_LEFT,
             );
         }
@@ -444,20 +163,20 @@ impl Canvas<'_> {
                 "Applies in every app. Quit the Options+ agent before using hardware mappings.",
                 0,
                 FAINT,
-                r(-311, 467, 605, 30),
+                r(-310, 466, 620, 30),
                 DT_CENTER,
-            )
-        } else {
-            self.btn(CUSTOMIZE, "CUSTOMIZE", r(-60, 463, 121, 34), 1);
+            );
+        } else if !open {
+            self.btn(CUSTOMIZE, "Edit Back button", r(-90, 455, 180, 34), 1);
         }
-        if a.slot.get().is_none() {
+        if !open {
             self.footer();
         }
     }
     unsafe fn keys(&self) {
         let a = self.app;
         let drawer = a.slot.get().is_some();
-        let x = if drawer { 335 } else { 585 };
+        let x = if drawer { 337 } else { 615 };
         let r = |l, y, w, h| self.rect(x + l, y, w, h);
         let width = if drawer { 574 } else { 695 };
         art::put(
@@ -466,21 +185,21 @@ impl Canvas<'_> {
             r(-width / 2, 117, width, (width as f32 * 0.305) as i32),
         );
         for i in 0..18 {
-            let l = -297 + (i % 6) as i32 * 100;
+            let step = if drawer { 104 } else { 118 };
+            let l = -3 * step + (i % 6) as i32 * step + 3;
             let y = if drawer { 313 } else { 354 } + (i / 6) as i32 * 46;
             let b = a.binding(i);
             let label = keyboard::KEYS[i].0;
             let action = a.label(b);
-            let rect = r(l, y, 96, 40);
+            let rect = r(l, y, step - 6, 41);
             let id = ROW + i as u32;
             let active = a.hover.get() == id || a.slot.get() == Some(i);
-            self.target(id, rect);
-            self.round(rect, 5, if active { MINT } else { BLACK });
+            self.tile(id, rect, 7, active);
             self.text(
                 label,
                 4,
                 if active { BLACK } else { WHITE },
-                r(l + 1, y + 1, 94, 18),
+                r(l + 1, y + 1, step - 8, 18),
                 DT_CENTER,
             );
             self.text(
@@ -499,7 +218,7 @@ impl Canvas<'_> {
                 } else {
                     MINT
                 },
-                r(l + 2, y + 18, 92, 19),
+                r(l + 2, y + 18, step - 10, 19),
                 DT_CENTER,
             );
         }
@@ -522,9 +241,10 @@ impl Canvas<'_> {
         let a = self.app;
         let r = |l, y, w, h| self.rect(l, y, w, h);
         self.fill(r(675, 0, 337, H), BLACK);
-        self.fill(r(675, 0, 337, 52), PANEL);
-        self.text("All actions", 5, WHITE, r(693, 0, 207, 52), DT_LEFT);
-        self.btn(CANCEL, "✕", r(959, 10, 37, 33), 2);
+        self.fill(r(675, 0, 337, 59), ROW_BG);
+        self.fill(r(675, 0, 1, H), PANEL);
+        self.text("Choose an action", 5, WHITE, r(693, 0, 240, 59), DT_LEFT);
+        self.icon_btn(CANCEL, "", 959, 13, 36, false);
         if a.custom.get() {
             self.text("Keyboard shortcut", 5, WHITE, r(703, 115, 283, 32), DT_LEFT);
             self.text(
@@ -534,13 +254,21 @@ impl Canvas<'_> {
                 r(703, 154, 283, 23),
                 DT_LEFT,
             );
-            self.btn(HOT, "USE SHORTCUT", r(705, 260, 160, 34), 1);
+            self.btn(HOT, "Use shortcut", r(705, 260, 160, 34), 1);
             return;
         }
-        self.round(r(692, 64, 303, 44), 5, MID);
-        self.round(r(693, 65, 301, 42), 4, BLACK);
+        self.surface(r(692, 65, 303, 44), 8, BLACK, MID);
         let list = a.candidates();
         let start = a.wheel.get();
+        if list.is_empty() {
+            self.text(
+                "Try a different action or shortcut.",
+                1,
+                FAINT,
+                r(692, 178, 303, 29),
+                DT_CENTER,
+            );
+        }
         self.text(
             &format!("{} ACTIONS", list.len()),
             4,
@@ -558,7 +286,12 @@ impl Canvas<'_> {
             self.target(id, rect);
             let active =
                 a.hover.get() == id || a.binding(a.slot.get().unwrap()).action as usize == *i;
-            self.round(rect, 4, if active { rgb(0x134d48) } else { ROW_BG });
+            self.surface(
+                rect,
+                7,
+                if active { SELECTED } else { ROW_BG },
+                if a.hover.get() == id { MINT } else { PANEL },
+            );
             self.text(
                 name,
                 2,
@@ -584,7 +317,7 @@ impl Canvas<'_> {
             edit.profiles[a.index.get()].effective_gestures(&edit.gestures)
         };
         let open = a.slot.get().is_some();
-        let x = if open { 337 } else { 563 };
+        let x = if open { 337 } else { 615 };
         let r = |l, y, w, h| self.rect(x + l, y, w, h);
         self.text(
             "Desktop gestures",
@@ -611,6 +344,8 @@ impl Canvas<'_> {
             r(-307, 144, 614, 23),
             DT_CENTER,
         );
+        self.stroke(&[(x - 184, 323), (x + 184, 323)], MID, 2);
+        self.stroke(&[(x, 235), (x, 411)], MID, 2);
         let steps = [
             (0, 291, "Tap"),
             (-182, 291, "←   Left"),
@@ -627,9 +362,8 @@ impl Canvas<'_> {
                 title.to_owned()
             };
             let bounds = r(l - 83, y, 166, 65);
-            self.target(id, bounds);
             let active = a.slot.get() == Some(i) || a.hover.get() == id;
-            self.round(bounds, 7, if active { MINT } else { BLACK });
+            self.tile(id, bounds, 10, active);
             self.text(
                 &caption,
                 0,
@@ -659,7 +393,7 @@ impl Canvas<'_> {
     unsafe fn special_keys(&self) {
         let a = self.app;
         let open = a.slot.get().is_some();
-        let x = if open { 26 } else { 262 };
+        let x = if open { 26 } else { 305 };
         let r = |l, y, w, h| self.rect(x + l, y, w, h);
         self.text("Special keys", 5, WHITE, r(0, 77, 450, 31), DT_LEFT);
         self.text("Applies in all apps over Bolt. Close the Options+ agent before activating these mappings.",0,FAINT,r(0,109,625,27),DT_LEFT);
@@ -668,9 +402,8 @@ impl Canvas<'_> {
             let x = i as i32 % 3 * 210;
             let y = 148 + (i as i32 / 3) * 55;
             let card = r(x, y, 200, 49);
-            self.target(id, card);
             let hot = a.hover.get() == id || a.slot.get() == Some(i);
-            self.round(card, 6, if hot { MINT } else { BLACK });
+            self.tile(id, card, 8, hot);
             self.text(
                 label,
                 2,
@@ -719,8 +452,7 @@ impl Canvas<'_> {
             let id = OVERLAY + i as u32;
             let active = self.app.hover.get() == id;
             let card = r(x, 218, 238, 170);
-            self.round(card, 11, if active { PANEL } else { BLACK });
-            self.target(id, card);
+            self.tile(id, card, 12, false);
             match i {
                 0 => {
                     self.round(r(x + 94, 242, 50, 50), 25, MINT);
@@ -770,7 +502,7 @@ impl Canvas<'_> {
         let busy = a.reading.get();
         self.text(
             if switch {
-                "Easy-Switch"
+                "Easy Switch"
             } else if d == 0 {
                 "Mouse settings"
             } else {
@@ -784,11 +516,11 @@ impl Canvas<'_> {
         self.btn(
             if busy { 0 } else { REFRESH },
             if a.writing.get() {
-                "VERIFYING…"
+                "Verifying…"
             } else if busy {
-                "READING…"
+                "Reading…"
             } else {
-                "↻   REFRESH"
+                "Refresh"
             },
             r(769, 81, 127, 31),
             2,
@@ -805,7 +537,12 @@ impl Canvas<'_> {
                 let x = 265 + i as i32 * 216;
                 let current = host.current == Some(i);
                 let enabled = !busy && host.can_switch(i);
-                self.round(r(x, 179, 198, 185), 9, BLACK);
+                self.surface(
+                    r(x, 179, 198, 185),
+                    12,
+                    if current { SELECTED } else { ROW_BG },
+                    if current { MINT } else { PANEL },
+                );
                 self.text(
                     &format!("{}", i + 1),
                     3,
@@ -834,20 +571,20 @@ impl Canvas<'_> {
                     self.btn(
                         SWITCH + i as u32,
                         if d == 0 {
-                            "SWITCH MOUSE"
+                            "Switch mouse"
                         } else {
-                            "SWITCH KEYBOARD"
+                            "Switch keyboard"
                         },
                         r(x + 14, 271, 170, 32),
                         1,
                     );
                     if devices[1 - d].can_switch(i) {
-                        self.btn(100 + i as u32, "SWITCH BOTH", r(x + 14, 313, 170, 32), 2)
+                        self.btn(100 + i as u32, "Switch both", r(x + 14, 313, 170, 32), 2)
                     }
                 }
             }
             self.text(
-                "Use the physical Easy-Switch buttons to return to this PC.",
+                "Use the physical Easy Switch buttons to return to this PC.",
                 1,
                 WHITE,
                 r(265, 384, 650, 26),
@@ -865,7 +602,7 @@ impl Canvas<'_> {
                     1,
                 )
             } else if !busy && (0..3).any(|i| devices[0].can_switch(i)) {
-                self.btn(ARM_EDGE, "SET UP EDGE SWITCH", r(671, 421, 219, 33), 2)
+                self.btn(ARM_EDGE, "Set up edge switch", r(671, 421, 219, 33), 2)
             }
             if let Some(v) = &host.firmware {
                 self.text(
@@ -894,7 +631,7 @@ impl Canvas<'_> {
                 DT_LEFT,
             );
             if controls.is_empty() {
-                self.round(r(265, 184, 630, 180), 10, BLACK);
+                self.surface(r(265, 184, 630, 180), 12, ROW_BG, PANEL);
                 self.text(
                     if busy {
                         "Checking the Bolt receiver…"
@@ -920,7 +657,7 @@ impl Canvas<'_> {
                 if !busy {
                     self.btn(
                         if d == 0 { DEVICE } else { KEYINFO },
-                        "VIEW DEVICE DETAILS",
+                        "View device details",
                         r(466, 310, 226, 32),
                         2,
                     )
@@ -968,7 +705,12 @@ impl Canvas<'_> {
             let x = 95 + i as i32 * 278;
             let card = r(x, 146, 264, 74);
             let hot = !busy && a.hover.get() == cmd;
-            self.round(card, 8, if hot { PANEL } else { BLACK });
+            self.surface(
+                card,
+                10,
+                if hot { SELECTED } else { ROW_BG },
+                if hot { MINT } else { PANEL },
+            );
             self.target(id(cmd), card);
             self.text(
                 title,
@@ -990,7 +732,7 @@ impl Canvas<'_> {
         }
         self.btn(
             id(SYNC_REFRESH),
-            if busy { "CHECKING…" } else { "↻   REFRESH" },
+            if busy { "Checking…" } else { "Refresh" },
             r(794, 236, 121, 29),
             2,
         );
@@ -1030,13 +772,13 @@ impl Canvas<'_> {
             );
             self.text(&v.age(), 0, FAINT, r(651, y + 1, 95, 40), DT_RIGHT);
             let action = match h.kind {
-                crate::share::Kind::Profiles => "REVIEW",
-                crate::share::Kind::File => "SAVE AS",
-                crate::share::Kind::Text => "COPY TEXT",
+                crate::share::Kind::Profiles => "Review",
+                crate::share::Kind::File => "Save as",
+                crate::share::Kind::Text => "Copy text",
             };
             self.btn(id(ITEM + i as u32), action, r(778, y + 6, 137, 30), 2);
         }
-        self.text("Items stay in OneDrive  /  SideKey until you delete them. Only send content you want stored there.",0,FAINT,r(95,452,822,29),DT_LEFT);
+        self.text("Items stay in the SideKey folder in OneDrive until you delete them. Only send content you want stored there.",0,FAINT,r(95,452,822,29),DT_LEFT);
         self.footer()
     }
     unsafe fn device_tools(&self) {
@@ -1052,7 +794,7 @@ impl Canvas<'_> {
         );
         self.btn(
             if busy { 0 } else { REFRESH },
-            if busy { "CHECKING…" } else { "↻   REFRESH" },
+            if busy { "Checking…" } else { "Refresh" },
             r(764, 73, 152, 32),
             2,
         );
@@ -1065,21 +807,14 @@ impl Canvas<'_> {
             let x = 90 + i as i32 * 420;
             let cid = 207 + i as u32;
             let rect = r(x, 121, 406, 103);
-            self.round(rect, 9, if a.hover.get() == cid { PANEL } else { BLACK });
-            self.target(cid, rect);
+            self.tile(cid, rect, 11, false);
             let fw = if busy {
                 None
             } else {
                 channels[i].firmware.as_deref()
             };
             self.text(name, 2, WHITE, r(x + 16, 130, 219, 24), DT_LEFT);
-            self.text(
-                "RELEASE NOTES  ↗",
-                4,
-                MINT,
-                r(x + 228, 130, 160, 24),
-                DT_RIGHT,
-            );
+            self.text("Release notes", 4, MINT, r(x + 228, 130, 160, 24), DT_RIGHT);
             self.text(
                 fw.unwrap_or(if busy {
                     "Reading from Bolt…"
@@ -1104,7 +839,7 @@ impl Canvas<'_> {
             (
                 "Logi Options+",
                 "Select Add device or check for updates in device settings.",
-                "OPEN OPTIONS+",
+                "Open Options+",
                 201,
             )
         } else {
@@ -1120,13 +855,13 @@ impl Canvas<'_> {
             (
                 "Windows Bluetooth",
                 "Pair a Bluetooth device in Windows Settings.",
-                "OPEN BLUETOOTH",
+                "Open Bluetooth",
                 203,
             ),
             (
                 "Logi Bolt",
                 "Connect a new mouse or keyboard to a Bolt receiver.",
-                "PAIRING GUIDE",
+                "Pairing guide",
                 202,
             ),
         ]
@@ -1149,9 +884,9 @@ impl Canvas<'_> {
             );
         }
         for (i, (label, cmd)) in [
-            ("UPDATE HELP", 204),
-            ("RECOVERY GUIDE", 205),
-            ("GET OPTIONS+", 206),
+            ("Update help", 204),
+            ("Recovery guide", 205),
+            ("Get Options+", 206),
         ]
         .into_iter()
         .enumerate()
@@ -1165,82 +900,112 @@ impl Canvas<'_> {
         let page = a.page.get();
         let r = |x, y, w, h| self.rect(x, y, w, h);
         if page == SETTINGS {
+            self.surface(r(24, 76, 322, 410), 12, ROW_BG, PANEL);
+            self.surface(r(362, 76, 626, 410), 12, ROW_BG, PANEL);
+            DrawIconEx(
+                self.dc,
+                self.px(45),
+                self.px(99),
+                a.icon,
+                self.px(52),
+                self.px(52),
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+            self.text("SideKey", 3, WHITE, r(112, 91, 203, 39), DT_LEFT);
             self.text(
-                concat!("SideKey   /   ", env!("CARGO_PKG_VERSION")),
-                5,
-                WHITE,
-                r(184, 82, 296, 38),
+                concat!("Version ", env!("CARGO_PKG_VERSION")),
+                0,
+                FAINT,
+                r(112, 128, 203, 22),
                 DT_LEFT,
             );
-            self.text(&a.device.detail, 0, FAINT, r(184, 121, 654, 25), DT_LEFT);
+            self.fill(r(45, 172, 280, 1), MID);
+            self.text("THIS PC", 4, MINT, r(45, 184, 278, 22), DT_LEFT);
+            for (i, detail) in a.device.detail.split(" • ").take(2).enumerate() {
+                self.text(
+                    detail,
+                    1,
+                    WHITE,
+                    r(45, 214 + 25 * i as i32, 280, 25),
+                    DT_LEFT,
+                );
+            }
+            let count = a.saved.borrow().profiles.len();
+            self.text(
+                &format!(
+                    "{count} saved {}",
+                    if count == 1 { "profile" } else { "profiles" }
+                ),
+                0,
+                FAINT,
+                r(45, 270, 280, 22),
+                DT_LEFT,
+            );
+            self.btn(STUDIO, "Open Studio", r(45, 315, 280, 38), 1);
+            self.btn(INSIGHTS, "Battery & privacy", r(45, 364, 280, 38), 2);
+            self.btn(EXIT, "Exit SideKey", r(45, 427, 280, 38), 3);
+
+            self.text("Preferences", 5, WHITE, r(382, 90, 497, 30), DT_LEFT);
             for (i, (id, title, on, detail)) in [
                 (
                     STARTUP,
-                    "Start at sign-in",
+                    "Start with Windows",
                     a.edit.borrow().start,
-                    "Runs when a shortcut or notification is enabled.",
+                    "Run in the tray when a feature is enabled.",
                 ),
                 (
                     NOTICES,
                     "Notifications",
                     a.edit.borrow().notifications,
-                    "Lock keys and low battery alerts.",
+                    "Lock keys, battery alerts and appearance.",
                 ),
             ]
             .into_iter()
             .enumerate()
             {
-                let y = 163 + i as i32 * 73;
-                self.fill(r(184, y, 641, 1), PANEL);
-                self.text(title, 2, WHITE, r(184, y + 9, 470, 25), DT_LEFT);
-                self.text(
-                    detail,
-                    0,
-                    FAINT,
-                    r(184, y + 32, if id == NOTICES { 380 } else { 460 }, 25),
-                    DT_LEFT,
-                );
+                let y = 133 + i as i32 * 73;
+                self.fill(r(382, y, 586, 1), MID);
+                self.text(title, 2, WHITE, r(382, y + 10, 340, 25), DT_LEFT);
+                self.text(detail, 0, FAINT, r(382, y + 34, 342, 25), DT_LEFT);
                 if id == NOTICES {
-                    self.btn(ALERTS, "CUSTOMISE", r(577, y + 15, 113, 36), 2);
+                    self.btn(ALERTS, "Customise", r(734, y + 18, 119, 36), 2);
                 }
                 if id != STARTUP || a.start_ok.get() {
                     self.btn(
                         id,
                         if on { "ON" } else { "OFF" },
-                        r(712, y + 15, 113, 36),
+                        r(880, y + 18, 88, 36),
                         if on { 1 } else { 2 },
-                    )
+                    );
+                } else {
+                    self.text("Unavailable", 0, FAINT, r(799, y + 18, 169, 36), DT_RIGHT);
                 }
             }
-            self.fill(r(184, 309, 641, 1), PANEL);
+            self.fill(r(382, 279, 586, 1), MID);
+            self.text("Profile backups", 5, WHITE, r(382, 294, 236, 30), DT_LEFT);
             self.text(
-                "Local profile backups",
-                2,
-                WHITE,
-                r(184, 317, 325, 32),
-                DT_LEFT,
-            );
-            self.text(
-                "Includes shortcuts, app paths and Smart Action text.",
+                "Local files include shortcuts, app paths and Smart Action text.",
                 0,
                 FAINT,
-                r(184, 345, 378, 25),
+                r(382, 325, 581, 23),
                 DT_LEFT,
             );
-            self.btn(EXPORT, "EXPORT", r(577, 326, 113, 36), 2);
-            self.btn(IMPORT, "IMPORT", r(712, 326, 113, 36), 2);
-            self.fill(r(184, 387, 641, 1), PANEL);
-            self.btn(MIGRATE, "IMPORT OPTIONS+ MAPPINGS", r(184, 404, 228, 36), 2);
+            self.btn(EXPORT, "Export", r(382, 360, 122, 36), 2);
+            self.btn(IMPORT, "Import", r(514, 360, 122, 36), 2);
+            self.fill(r(382, 412, 586, 1), MID);
+            self.btn(MIGRATE, "Import Options+ mappings", r(382, 429, 226, 36), 2);
             self.text(
-                "Review before saving",
+                "Review before saving.",
                 0,
                 FAINT,
-                r(425, 404, 210, 36),
+                r(628, 429, 325, 36),
                 DT_LEFT,
             );
-            self.btn(EXIT, "EXIT SIDEKEY", r(692, 404, 133, 36), 3);
         } else if page == POINTING {
-            self.text("Point and scroll", 3, WHITE, r(274, 86, 520, 44), DT_LEFT);
+            self.text("Point and scroll", 3, WHITE, r(274, 80, 520, 44), DT_LEFT);
+            self.surface(r(250, 164, 730, 278), 12, ROW_BG, PANEL);
             self.text(
                 "These Windows settings apply to all mice.",
                 1,
@@ -1259,7 +1024,7 @@ impl Canvas<'_> {
                 {
                     let y = 183 + i as i32 * 54;
                     self.text(name, 2, WHITE, r(274, y, 310, 36), DT_LEFT);
-                    self.btn(ADJUST + i as u32 * 2, "−", r(631, y, 38, 36), 2);
+                    self.btn(ADJUST + i as u32 * 2, "−", r(791, y, 38, 36), 2);
                     self.text(
                         &if *value == u32::MAX {
                             "Page".into()
@@ -1268,10 +1033,10 @@ impl Canvas<'_> {
                         },
                         2,
                         WHITE,
-                        r(675, y, 64, 36),
+                        r(835, y, 68, 36),
                         DT_CENTER,
                     );
-                    self.btn(ADJUST + 1 + i as u32 * 2, "＋", r(745, y, 38, 36), 2);
+                    self.btn(ADJUST + 1 + i as u32 * 2, "+", r(915, y, 38, 36), 2);
                 }
                 for (i, (name, v)) in [
                     ("Enhance pointer precision", v.enhanced),
@@ -1285,12 +1050,12 @@ impl Canvas<'_> {
                     self.btn(
                         ADJUST + 6 + i as u32,
                         if *v { "ON" } else { "OFF" },
-                        r(693, y, 90, 36),
+                        r(863, y, 90, 36),
                         if *v { 1 } else { 2 },
                     );
                 }
                 if a.current.get() != a.pending.get() {
-                    self.btn(APPLY, "APPLY TO WINDOWS", r(588, 453, 196, 34), 1);
+                    self.btn(APPLY, "Apply to Windows", r(757, 453, 196, 34), 1);
                 }
             } else {
                 self.text(
@@ -1316,15 +1081,15 @@ impl Canvas<'_> {
                     .map(|v| v[usize::from(page == KEYINFO)].clone())
                     .unwrap_or_default()
             };
-            self.text("Device settings", 3, WHITE, r(265, 65, 425, 40), DT_LEFT);
+            self.text("Device details", 3, WHITE, r(265, 65, 425, 40), DT_LEFT);
             self.btn(
                 REFRESH,
                 if a.reading.get() {
-                    "READING…"
+                    "Reading…"
                 } else {
-                    "↻   REFRESH"
+                    "Refresh"
                 },
-                r(750, 68, 120, 29),
+                r(835, 69, 120, 31),
                 2,
             );
             self.text("Live readings are marked in teal. Other values come from the saved Options+ profile.",0,FAINT,r(265,107,700,24),DT_LEFT);
@@ -1348,14 +1113,14 @@ impl Canvas<'_> {
                 );
             }
             for (i, (name, value)) in entries.iter().take(17).enumerate() {
-                let y = 142 + i as i32 * 22;
-                self.fill(r(265, y, 616, 1), PANEL);
+                let y = 137 + i as i32 * 21;
+                self.fill(r(265, y, 690, 1), PANEL);
                 self.text(name, 0, FAINT, r(265, y, 308, 22), DT_LEFT);
                 self.text(
                     value,
                     4,
                     if i < live.len() { MINT } else { WHITE },
-                    r(575, y, 306, 22),
+                    r(575, y, 380, 21),
                     DT_RIGHT,
                 );
             }
@@ -1402,9 +1167,13 @@ impl App {
         if self.page.get() == HOME {
             c.home()
         } else {
-            c.nav();
+            if self.page.get() != STUDIO {
+                c.nav();
+            }
             match self.page.get() {
                 MOUSE => c.mouse(),
+                PRESSES => c.presses(),
+                STUDIO => c.studio(),
                 GESTURES => c.gestures(),
                 KEYS => c.keys(),
                 SPECIAL_KEYS => c.special_keys(),

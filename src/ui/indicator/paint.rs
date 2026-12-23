@@ -1,12 +1,12 @@
 use super::*;
 
 // Colours are stored as RGB for the top-down BGRA bitmap.
-const PANEL: u32 = 0x191e24;
-const EDGE: u32 = 0x424951;
-const MINT: u32 = 0x3de3c9;
-const LABEL: u32 = 0xf5f8fb;
-const QUIET: u32 = 0xc2cbd6;
-const GRAY: u32 = 0x303841;
+const PANEL: u32 = 0x192531;
+const EDGE: u32 = 0x415568;
+const MINT: u32 = 0x44ead2;
+const LABEL: u32 = 0xeff5fa;
+const QUIET: u32 = 0xb6c8d7;
+const GRAY: u32 = 0x2b3a48;
 const INK: u32 = 0x092c28;
 const HALO: i32 = 8;
 const ROW_HEIGHT: i32 = 46;
@@ -311,25 +311,37 @@ impl Card {
     }
 }
 
-fn location(work: RECT, size: SIZE, gap: i32) -> Option<POINT> {
-    if size.cx > work.right - work.left || size.cy > work.bottom - work.top {
-        return None;
-    }
+fn location(work: RECT, size: SIZE, gap: i32, position: u8) -> Option<POINT> {
+    let axis = |start: i32, end: i32, length: i32, align: u8| {
+        let free = end - start - length;
+        (free >= 0).then(|| {
+            start
+                + match align {
+                    0 => gap.min(free),
+                    1 => free / 2,
+                    _ => (free - gap).max(0),
+                }
+        })
+    };
     Some(POINT {
-        x: work.left + (work.right - work.left - size.cx) / 2,
-        y: (work.bottom - size.cy - gap).max(work.top),
+        x: axis(work.left, work.right, size.cx, position % 3)?,
+        y: axis(work.top, work.bottom, size.cy, position / 3)?,
     })
 }
 
-// Use the same surface in the 360 by 98 logical-pixel settings preview.
-// Compositing in place leaves the backdrop and rounded corners intact.
-pub(super) unsafe fn sample(dc: HDC, rect: RECT, on: bool) {
+fn blend(alpha: u8) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        SourceConstantAlpha: alpha,
+        ..BLEND
+    }
+}
+
+// Composite the same artwork used by the desktop window over the settings page.
+pub(super) unsafe fn sample(dc: HDC, rect: RECT, key: usize, on: bool, style: Appearance) {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let dpi = ((width * 96 + 180) / 360)
-        .min((height * 96 + 49) / 98)
-        .clamp(72, 768);
-    let Some(card) = Card::render(&Content::Locks(&[(0, on)]), dpi, width) else {
+    let dpi = style.scaled_dpi((height * 96 + 56) / 112);
+    let Some(card) = Card::render(&Content::Locks(&[(key, on)]), dpi, width) else {
         return;
     };
     let SIZE { cx, cy } = card.size;
@@ -345,29 +357,70 @@ pub(super) unsafe fn sample(dc: HDC, rect: RECT, on: bool) {
             0,
             cx,
             cy,
-            BLEND,
+            blend(style.alpha()),
         );
     }
 }
 
-pub(super) unsafe fn present(window: HWND, dpi: i32, work: RECT, content: &Content<'_>) -> bool {
-    let Some(card) = Card::render(content, dpi, work.right - work.left) else {
-        return false;
-    };
-    let Some(point) = location(work, card.size, card.px(36)) else {
-        return false;
-    };
-    UpdateLayeredWindow(
-        window,
-        null_mut(),
-        &point,
-        &card.size,
-        card.dc,
-        &POINT::default(),
-        0,
-        &BLEND,
-        ULW_ALPHA,
-    ) != 0
+pub(super) struct Surface {
+    card: Card,
+    point: POINT,
+    offset: i32,
+    alpha: u8,
+}
+
+impl Surface {
+    pub(super) unsafe fn new(
+        dpi: i32,
+        work: RECT,
+        content: &Content<'_>,
+        style: Appearance,
+    ) -> Option<Self> {
+        let width = work.right - work.left;
+        let height = work.bottom - work.top;
+        let logical_height = match content {
+            Content::Locks(rows) => 28 + ROW_HEIGHT * rows.len() as i32,
+            Content::Status(_) => 64,
+        };
+        // A high zoom setting must not push any key off a small work area.
+        let scale = style
+            .scaled_dpi(dpi)
+            .min(width * 96 / 236)
+            .min(height * 96 / logical_height);
+        if scale < 64 {
+            return None;
+        }
+        let card = Card::render(content, scale, width)?;
+        let point = location(work, card.size, (dpi * 36 + 48) / 96, style.position)?;
+        let travel = card.px(8);
+        let offset = match style.position / 3 {
+            0 => -travel.min(point.y - work.top),
+            _ => travel.min(work.bottom - point.y - card.size.cy),
+        };
+        Some(Self {
+            card,
+            point,
+            offset,
+            alpha: style.alpha(),
+        })
+    }
+
+    pub(super) unsafe fn display(&self, window: HWND, amount: f32) -> bool {
+        let mut point = self.point;
+        point.y += ((1. - amount) * self.offset as f32).round() as i32;
+        let alpha = (amount * self.alpha as f32).round() as u8;
+        UpdateLayeredWindow(
+            window,
+            null_mut(),
+            &point,
+            &self.card.size,
+            self.card.dc,
+            &POINT::default(),
+            0,
+            &blend(alpha),
+            ULW_ALPHA,
+        ) != 0
+    }
 }
 
 #[cfg(test)]

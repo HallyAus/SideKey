@@ -58,6 +58,8 @@ impl App {
             "Check receiver"
         } else if self.watch.borrow().is_some() && self.keymap.get().is_none() {
             "Key conflict"
+        } else if cfg.appearance.presentation {
+            "Presentation mode"
         } else if self.service.borrow().is_some()
             || self.precision.borrow().is_some()
             || self.hooks.borrow().is_some()
@@ -73,6 +75,22 @@ impl App {
         } else {
             "No active shortcuts"
         }
+    }
+    // Shell copies the icon. Release the temporary HICON immediately after use.
+    pub(super) unsafe fn tray_badge(&self, n: &mut NOTIFYICONDATAW) -> HICON {
+        n.uFlags |= NIF_ICON;
+        n.hIcon = self.icon;
+        if !self.saved.borrow().tray_battery || self.cached.get() {
+            return null_mut();
+        }
+        let Some(level) = self.batteries.get().into_iter().flatten().min() else {
+            return null_mut();
+        };
+        let icon = badge(level);
+        if !icon.is_null() {
+            n.hIcon = icon;
+        }
+        icon
     }
     pub(super) fn fill_tip(&self, n: &mut NOTIFYICONDATAW) {
         let text = tip_text(
@@ -97,13 +115,74 @@ impl App {
             ..Default::default()
         };
         self.fill_tip(&mut n);
+        let badge = self.tray_badge(&mut n);
         Shell_NotifyIconW(NIM_MODIFY, &n);
+        if !badge.is_null() {
+            DestroyIcon(badge);
+        }
     }
+}
+
+// A fixed pixel grid avoids temporary GDI fonts at notification icon sizes.
+unsafe fn badge(level: u8) -> HICON {
+    const DIGITS: [[u8; 5]; 10] = [
+        [7, 5, 5, 5, 7],
+        [2, 6, 2, 2, 7],
+        [7, 1, 7, 4, 7],
+        [7, 1, 7, 1, 7],
+        [5, 5, 7, 1, 1],
+        [7, 4, 7, 1, 7],
+        [7, 4, 7, 5, 7],
+        [7, 1, 2, 2, 2],
+        [7, 5, 7, 5, 7],
+        [7, 5, 7, 1, 7],
+    ];
+    let mut pixels = [0xff101821u32; 32 * 32];
+    let ink = if level <= 15 { 0xffffbf78 } else { 0xff44ead2 };
+    let digits = level.min(100).to_string();
+    let scale = if digits.len() == 3 { 2 } else { 4 };
+    let start = (32 - (4 * digits.len() - 1) * scale) / 2;
+    for (i, digit) in digits.bytes().enumerate() {
+        for (y, row) in DIGITS[(digit - b'0') as usize].iter().enumerate() {
+            for x in 0..3 {
+                if row & (4 >> x) == 0 {
+                    continue;
+                }
+                for j in 0..4 {
+                    let base = (4 + y * 4 + j) * 32 + start + (4 * i + x) * scale;
+                    pixels[base..base + scale].fill(ink);
+                }
+            }
+        }
+    }
+    for y in 26..29 {
+        pixels[y * 32 + 2..y * 32 + 2 + 28 * (level.min(100) as usize) / 100].fill(ink);
+    }
+    CreateIcon(
+        GetModuleHandleW(null()),
+        32,
+        32,
+        1,
+        32,
+        [0u8; 128].as_ptr(),
+        pixels.as_ptr().cast(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_badges_cover_minimum_low_and_full() {
+        unsafe {
+            for n in [0, 1, 9, 15, 16, 99, 100] {
+                let icon = badge(n);
+                assert!(!icon.is_null());
+                assert_ne!(DestroyIcon(icon), 0);
+            }
+        }
+    }
 
     #[test]
     fn readiness_requires_every_requested_device() {

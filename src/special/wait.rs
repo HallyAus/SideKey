@@ -17,6 +17,13 @@ use windows_sys::{
     },
 };
 
+// COLORREF values in BGR order, matching the SideKey editor.
+const SURFACE: u32 = 0x211810;
+const INSET: u32 = 0x1c130c;
+const EDGE: u32 = 0x473828;
+const TEXT: u32 = 0xfaf5ef;
+const ACCENT: u32 = 0xd2ea44;
+
 const DELAY: Duration = Duration::from_millis(450);
 const CLASS: PCWSTR = w!("SideKey.ButtonProgress");
 const EX_STYLE: u32 = WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW;
@@ -86,13 +93,51 @@ struct Dialog {
     window: HWND,
     title: HWND,
     status: HWND,
-    font: HFONT,
+    fonts: [HFONT; 2],
     tick: u64,
 }
 
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_CLOSE | WM_SYSCOMMAND => 0,
+        WM_CLOSE | WM_SYSCOMMAND | WM_ERASEBKGND => 0,
+        WM_CTLCOLORSTATIC => {
+            let dc = w as HDC;
+            SetTextColor(
+                dc,
+                if GetDlgCtrlID(l as HWND) == 1 {
+                    TEXT
+                } else {
+                    ACCENT
+                },
+            );
+            SetBkColor(dc, SURFACE);
+            SetDCBrushColor(dc, SURFACE);
+            GetStockObject(DC_BRUSH) as isize
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r);
+            let brush = GetStockObject(DC_BRUSH);
+            SetDCBrushColor(dc, SURFACE);
+            FillRect(dc, &r, brush);
+            let px = |v: i32| (v * GetDpiForWindow(hwnd).max(96) as i32 + 48) / 96;
+            r.left = px(24);
+            r.right -= px(24);
+            r.top = px(92);
+            r.bottom = px(97);
+            SetDCBrushColor(dc, EDGE);
+            FillRect(dc, &r, brush);
+            let tick = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as i32;
+            let width = (r.right - r.left) / 4;
+            r.left += (r.right - r.left - width) * (10 - (tick % 20 - 10).abs()) / 10;
+            r.right = r.left + width;
+            SetDCBrushColor(dc, ACCENT);
+            FillRect(dc, &r, brush);
+            EndPaint(hwnd, &ps);
+            0
+        }
         _ => DefWindowProcW(hwnd, msg, w, l),
     }
 }
@@ -113,7 +158,7 @@ impl Dialog {
             lpszClassName: CLASS,
             lpfnWndProc: Some(procedure),
             hCursor: LoadCursorW(null_mut(), IDC_WAIT),
-            hbrBackground: GetSysColorBrush(COLOR_3DFACE),
+
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
@@ -124,8 +169,8 @@ impl Dialog {
         let mut size = RECT {
             left: 0,
             top: 0,
-            right: px(334),
-            bottom: px(92),
+            right: px(398),
+            bottom: px(121),
         };
         if AdjustWindowRectExForDpi(&mut size, STYLE, 0, EX_STYLE, dpi) == 0 {
             return None;
@@ -163,46 +208,57 @@ impl Dialog {
         if window.is_null() {
             return None;
         }
-        let make_label = |text: PCWSTR, y: i32| {
+        for (attr, colour) in [(20, 1u32), (34, EDGE), (35, INSET), (36, TEXT)] {
+            // Older Windows versions can ignore unsupported custom frame colours.
+            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                window,
+                attr,
+                (&colour as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+        let make_label = |id: usize, text: PCWSTR, y: i32| {
             CreateWindowExW(
                 0,
                 WC_STATICW,
                 text,
                 WS_CHILD | WS_VISIBLE,
-                px(22),
+                px(24),
                 px(y),
-                px(290),
+                px(350),
                 px(25),
                 window,
-                null_mut(),
+                id as HMENU,
                 instance,
                 null(),
             )
         };
-        let title = make_label(label, 18);
-        let status = make_label(w!("Waiting for the Bolt receiver…"), 49);
+        let title = make_label(1, label, 19);
+        let status = make_label(2, w!("Waiting for the Bolt receiver…"), 52);
         if title.is_null() || status.is_null() {
             DestroyWindow(window);
             return None;
         }
-        let font = CreateFontW(
-            -px(15),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET as _,
-            0,
-            0,
-            CLEARTYPE_QUALITY as _,
-            0,
-            w!("Segoe UI"),
-        );
-        if !font.is_null() {
-            for child in [title, status] {
+        let fonts = [(19, FW_SEMIBOLD), (15, FW_NORMAL)].map(|(size, weight)| {
+            CreateFontW(
+                -px(size),
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as _,
+                0,
+                0,
+                CLEARTYPE_QUALITY as _,
+                0,
+                w!("Segoe UI"),
+            )
+        });
+        for (child, font) in [title, status].into_iter().zip(fonts) {
+            if !font.is_null() {
                 SendMessageW(child, WM_SETFONT, font as usize, 1);
             }
         }
@@ -221,22 +277,26 @@ impl Dialog {
             window,
             title,
             status,
-            font,
+            fonts,
             tick: u64::MAX,
         })
     }
 
     unsafe fn paint(&mut self, elapsed: Duration) {
-        let tick = elapsed.as_millis() as u64 / 350;
+        let tick = elapsed.as_millis() as u64 / 125;
         if tick != self.tick {
+            let update = self.tick / 8 != tick / 8;
             self.tick = tick;
-            let dots = [".", "..", "..."][(tick % 3) as usize];
-            let label: Vec<u16> =
-                format!("Bolt receiver   ·   {} s elapsed{dots}", elapsed.as_secs())
-                    .encode_utf16()
-                    .chain([0])
-                    .collect();
-            SetWindowTextW(self.status, label.as_ptr());
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, (tick % 20) as isize);
+            InvalidateRect(self.window, null(), 0);
+            if update {
+                let label: Vec<u16> =
+                    format!("Waiting for Bolt receiver    ·    {} s", elapsed.as_secs())
+                        .encode_utf16()
+                        .chain([0])
+                        .collect();
+                SetWindowTextW(self.status, label.as_ptr());
+            }
         }
         for h in [self.window, self.title, self.status] {
             UpdateWindow(h);
@@ -255,8 +315,10 @@ impl Drop for Dialog {
             if IsWindow(self.window) != 0 {
                 DestroyWindow(self.window);
             }
-            if !self.font.is_null() {
-                DeleteObject(self.font);
+            for font in self.fonts {
+                if !font.is_null() {
+                    DeleteObject(font);
+                }
             }
         }
     }

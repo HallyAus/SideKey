@@ -1,5 +1,6 @@
-//! A short-lived, click-through overlay. The main window owns the one timer.
-//! No permanent drawing surface, animation loop or system notification queue.
+//! A short lived, click through overlay. Cache one rendered card during motion.
+//! A single timer sleeps through the hold and stops when the window closes.
+use super::notices::Appearance;
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -7,8 +8,8 @@ mod paint;
 #[cfg(test)]
 mod tests;
 
-pub(super) unsafe fn draw_sample(dc: HDC, rect: RECT, on: bool) {
-    paint::sample(dc, rect, on)
+pub(super) unsafe fn draw_sample(dc: HDC, rect: RECT, key: usize, on: bool, style: Appearance) {
+    paint::sample(dc, rect, key, on, style)
 }
 
 pub(super) const TIMER: usize = 78;
@@ -30,6 +31,38 @@ pub(super) struct Overlay {
     window: Cell<HWND>,
     active: Cell<Option<(Instant, Priority)>>,
     mic_token: Cell<usize>,
+    pub(super) preview_key: Cell<usize>,
+    motion: Cell<Option<Motion>>,
+}
+
+struct Motion {
+    card: paint::Surface,
+    start: Instant,
+    entering: bool,
+}
+
+// Use elapsed time, so a delayed WM_TIMER never extends the notice or makes
+// it replay stale frames. During the hold there is no per-frame timer.
+fn frame(elapsed: Duration, remaining: Duration, entering: bool) -> (f32, u32) {
+    const ENTER: u32 = 145;
+    const EXIT: u32 = 175;
+    let left = remaining.as_millis() as u32;
+    let age = elapsed.as_millis() as u32;
+    if left <= EXIT {
+        let t = left as f32 / EXIT as f32;
+        return (t * t * (3. - 2. * t), left.clamp(1, 16));
+    }
+    if entering && age < ENTER {
+        let t = age as f32 / ENTER as f32;
+        return (1. - 0.9 * (1. - t).powi(3), 16);
+    }
+    (1., left - EXIT)
+}
+
+unsafe fn motion_enabled() -> bool {
+    let mut enabled = 0i32;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) != 0
+        && enabled != 0
 }
 
 impl Overlay {
@@ -81,6 +114,7 @@ impl App {
     pub(super) unsafe fn dismiss(&self) {
         KillTimer(self.h, TIMER);
         self.indicator.active.set(None);
+        self.indicator.motion.take();
         let window = self.indicator.window.replace(null_mut());
         if !window.is_null() {
             DestroyWindow(window);
@@ -90,25 +124,42 @@ impl App {
     pub(super) unsafe fn indicator_tick(&self) {
         // A queued WM_TIMER can outlive KillTimer or a replacement SetTimer.
         if let Some((until, _)) = self.indicator.active.get() {
-            let left = until.saturating_duration_since(Instant::now());
-            if !left.is_zero() && SetTimer(self.h, TIMER, left.as_millis() as u32 + 1, None) != 0 {
-                return;
+            let now = Instant::now();
+            if now < until {
+                let left = until - now;
+                let delay = if let Some(motion) = self.indicator.motion.take() {
+                    let (amount, delay) = frame(now - motion.start, left, motion.entering);
+                    if !motion.card.display(self.indicator.window.get(), amount) {
+                        self.dismiss();
+                        return;
+                    }
+                    self.indicator.motion.set(Some(motion));
+                    delay
+                } else {
+                    left.as_millis() as u32 + 1
+                };
+                if SetTimer(self.h, TIMER, delay, None) != 0 {
+                    return;
+                }
             }
         }
         self.dismiss();
     }
 
     pub(super) unsafe fn show_locks(&self, changes: &[(usize, bool)]) -> bool {
-        !self.paused.get() && self.saved.borrow().notifications && self.preview_locks(changes)
+        let style = self.saved.borrow().appearance;
+        !self.paused.get()
+            && self.saved.borrow().lock_alerts()
+            && self.present_indicator(Content::Locks(changes), Priority::Lock, style)
     }
 
     pub(super) unsafe fn preview_locks(&self, changes: &[(usize, bool)]) -> bool {
-        if !(1..=LOCKS.len()).contains(&changes.len())
-            || changes.iter().any(|&(i, _)| i >= LOCKS.len())
-        {
-            return false;
+        let style = self.edit.borrow().appearance;
+        if style.presentation || self.saved.borrow().appearance.presentation {
+            // The inline preview still works while sharing a screen.
+            return true;
         }
-        self.present_indicator(Content::Locks(changes), Priority::Lock)
+        self.present_indicator(Content::Locks(changes), Priority::Lock, style)
     }
 
     pub(super) unsafe fn announce(&self, text: &str, force: bool) {
@@ -122,13 +173,27 @@ impl App {
         } else {
             Priority::Status
         };
-        self.present_indicator(Content::Status(text), priority);
+        let style = self.saved.borrow().appearance;
+        self.present_indicator(Content::Status(text), priority, style);
     }
 
-    unsafe fn present_indicator(&self, content: Content<'_>, priority: Priority) -> bool {
-        if cfg!(test) || !self.indicator.accepts(priority, Instant::now()) {
+    unsafe fn present_indicator(
+        &self,
+        content: Content<'_>,
+        priority: Priority,
+        style: Appearance,
+    ) -> bool {
+        if cfg!(test) || style.presentation || !self.indicator.accepts(priority, Instant::now()) {
             return false;
         }
+        if let Content::Locks(changes) = &content {
+            if !(1..=LOCKS.len()).contains(&changes.len())
+                || changes.iter().any(|&(i, _)| i >= LOCKS.len())
+            {
+                return false;
+            }
+        }
+        let style = style.bounded();
         let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -144,7 +209,8 @@ impl App {
             self.dismiss();
             window = null_mut();
         }
-        if window.is_null() {
+        let entering = window.is_null();
+        if entering {
             window = popup(r, &title);
             if window.is_null() {
                 return false;
@@ -154,20 +220,31 @@ impl App {
             SetWindowTextW(window, title.as_ptr());
         }
         let dpi = GetDpiForWindow(window).clamp(96, 768) as i32;
-        let timeout = if priority == Priority::Lock {
-            1400
-        } else {
-            2200
+        let timeout = style.timeout_ms(priority == Priority::Lock);
+        let Some(card) = paint::Surface::new(dpi, r, &content, style) else {
+            self.dismiss();
+            return false;
         };
-        if !paint::present(window, dpi, r, &content) || SetTimer(self.h, TIMER, timeout, None) == 0
-        {
+        let animate = style.animate && motion_enabled();
+        let duration = Duration::from_millis(timeout.into());
+        let (amount, delay) = if animate {
+            frame(Duration::ZERO, duration, entering)
+        } else {
+            (1., timeout)
+        };
+        if !card.display(window, amount) || SetTimer(self.h, TIMER, delay, None) == 0 {
             self.dismiss();
             return false;
         }
-        self.indicator.active.set(Some((
-            Instant::now() + Duration::from_millis(timeout.into()),
-            priority,
-        )));
+        let start = Instant::now();
+        self.indicator.motion.set(animate.then_some(Motion {
+            card,
+            start,
+            entering,
+        }));
+        self.indicator
+            .active
+            .set(Some((start + duration, priority)));
         ShowWindow(window, SW_SHOWNOACTIVATE);
         true
     }
@@ -180,7 +257,11 @@ impl App {
     }
 
     pub(super) fn microphone_check(&self) {
-        if cfg!(test) || !self.saved.borrow().indicators || self.mic_pending.replace(true) {
+        if cfg!(test)
+            || !self.saved.borrow().indicators
+            || self.saved.borrow().appearance.presentation
+            || self.mic_pending.replace(true)
+        {
             return;
         }
         let hwnd = self.h as usize;

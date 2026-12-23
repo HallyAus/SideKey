@@ -172,6 +172,31 @@ impl App {
             _ => self.cancel_edge(),
         }
     }
+    // One extra read on recovery when an earlier read missed a device.
+    // A stream of status changes cannot make us continuously poll Bolt.
+    pub(super) unsafe fn recheck_levels(&self) {
+        let visible = IsWindowVisible(self.h) != 0 && IsIconic(self.h) == 0;
+        let wants_read = {
+            let cfg = self.saved.borrow();
+            visible || cfg.battery_alerts() || cfg.battery_history || cfg.tray_battery
+        };
+        if !wants_read
+            || (!self.cached.get() && !self.batteries.get().contains(&None))
+            || self.battery_time.get().is_none() && !self.reading.get()
+            || self
+                .last_recheck
+                .get()
+                .is_some_and(|last| last.elapsed().as_secs() < 60)
+        {
+            return;
+        }
+        self.last_recheck.set(Some(std::time::Instant::now()));
+        if self.reading.get() {
+            self.queued.set(true);
+        } else {
+            self.refresh_battery();
+        }
+    }
     pub(super) unsafe fn refresh_battery(&self) {
         self.worker(Request::Poll)
     }
@@ -501,7 +526,19 @@ impl App {
                 }
             }
             42..=48 => {
-                let cfg = self.saved.borrow().actions.clone();
+                let cfg = {
+                    let saved = self.saved.borrow();
+                    if b.action == crate::model::RING
+                        && saved.profiles.iter().any(|p| p.ring.is_some())
+                    {
+                        let Some(path) = profiles::executable(target) else {
+                            return;
+                        };
+                        saved.actions.scoped(saved.resolve(&path))
+                    } else {
+                        saved.actions.clone()
+                    }
+                };
                 actions::trigger(self.h, &cfg, b.action, target);
                 true
             }

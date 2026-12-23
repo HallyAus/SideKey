@@ -842,13 +842,20 @@ unsafe fn release(a: &Editor) {
 
 /// A private draft lives in this window. Done returns it to the main editor.
 /// Saving to disk or activating a profile remains the caller's responsibility.
-pub unsafe fn configure(parent: HWND, cfg: &Actions) -> Option<Actions> {
+pub unsafe fn configure(parent: HWND, cfg: &Actions, profile: &str) -> Option<Actions> {
     if parent.is_null() || IsWindowEnabled(parent) == 0 || editing() {
         return None;
     }
     live::cancel();
     let a = create(parent, cfg)?;
     EnableWindow(parent, 0);
+    SetWindowTextW(
+        a.h,
+        wide(&format!(
+            "Actions Ring for {profile}   •   Shared Smart Actions"
+        ))
+        .as_ptr(),
+    );
     ShowWindow(a.h, SW_SHOWNORMAL);
     SetFocus(a.ctrl(NAV));
     let mut msg = MSG::default();

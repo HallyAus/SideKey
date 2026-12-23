@@ -4,15 +4,15 @@ use std::f64::consts::{FRAC_PI_4, FRAC_PI_8, TAU};
 pub(super) const fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xff00) | (c >> 16)
 }
-pub(super) const BG: u32 = rgb(0x191919);
-pub(super) const SIDEBAR: u32 = rgb(0x212122);
-pub(super) const PANEL: u32 = rgb(0x303032);
-pub(super) const SOFT: u32 = rgb(0x414144);
-pub(super) const FAINT: u32 = rgb(0xc2c2c7);
+pub(super) const BG: u32 = rgb(0x101821);
+pub(super) const SIDEBAR: u32 = rgb(0x0c131c);
+pub(super) const PANEL: u32 = rgb(0x192531);
+pub(super) const SOFT: u32 = rgb(0x283847);
+pub(super) const FAINT: u32 = rgb(0xa7bbca);
 pub(super) const WHITE: u32 = 0xffffff;
-pub(super) const MINT: u32 = rgb(0x00e5ce);
-pub(super) const ACTIVE: u32 = rgb(0x144640);
-pub(super) const WARNING: u32 = rgb(0xffba82);
+pub(super) const MINT: u32 = rgb(0x44ead2);
+pub(super) const ACTIVE: u32 = rgb(0x163d41);
+pub(super) const WARNING: u32 = rgb(0xffbf78);
 const INNER: f64 = 0.35;
 
 pub(super) fn sector(x: f64, y: f64) -> Option<usize> {

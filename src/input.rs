@@ -1,4 +1,5 @@
 use crate::model::*;
+mod dispatch;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -12,7 +13,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{LibraryLoader::GetModuleHandleW, Threading::*},
+    System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount, Threading::*},
     UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -21,26 +22,62 @@ use windows_sys::Win32::{
 const DISPATCH: u32 = WM_APP + 47;
 pub const FAILED: u32 = WM_APP + 48;
 pub const UI_ACTION: u32 = WM_APP + 49;
+pub const GUIDE_VISIBILITY: u32 = WM_APP + 77;
+const SUSPEND: u32 = WM_APP + 78;
+const RESUME: u32 = WM_APP + 79;
 struct Runtime {
     window: usize,
     stopped: Arc<AtomicBool>,
-    pending: VecDeque<(Binding, u32, usize)>,
+    suspended: Arc<AtomicBool>,
+    pending: VecDeque<(Decision, usize, u32)>,
+    native: bool,
+    timer: usize,
+    guide: bool,
     config: Config,
     target: usize,
     current: Buttons,
     router: Router,
 }
 impl Runtime {
+    fn pending_changed(&mut self) {
+        self.native = self.router.native_pending()
+            || self
+                .pending
+                .iter()
+                .any(|(d, _, _)| matches!(d, Decision::Click(..)));
+    }
+    fn pointer_change(&mut self, msg: u32, data: u32, pos: (i32, i32)) {
+        if !self.native {
+            return;
+        }
+        let position = (msg == WM_MOUSEMOVE).then_some(pos);
+        let keep = match decode(msg, data) {
+            Some(Event::Down(i)) => Some(i),
+            _ => None,
+        };
+        let count = self.pending.len();
+        self.pending.retain(|(d, _, _)| d.valid_at(position));
+        if self.router.pointer_change(position, keep) || self.pending.len() != count {
+            self.sync_timer();
+        }
+    }
     fn select_profile(&mut self, window: usize, path: Option<&str>) {
         self.pending.clear();
         self.router.cancel();
+        self.sync_timer();
         self.target = window;
         if let Some(path) = path {
             let profile = self.config.resolve(path);
             self.current = profile.buttons;
+            self.router.double = profile.double;
+            self.router.hold = profile.hold;
+            self.router.scroll = profile.scroll;
             self.router.gestures = profile.effective_gestures(&self.config.gestures);
         } else {
             self.current = Buttons::default();
+            self.router.double = Default::default();
+            self.router.hold = Default::default();
+            self.router.scroll = Scroll::default();
             self.router.gestures = Buttons::default();
         }
     }
@@ -63,6 +100,7 @@ fn decode(msg: u32, data: u32) -> Option<Event> {
         WM_MBUTTONDOWN => Some(Event::Down(2)),
         WM_MBUTTONUP => Some(Event::Up(2)),
         WM_MOUSEHWHEEL => Some(Event::Wheel((data as i32) >> 16)),
+        WM_MOUSEWHEEL => Some(Event::Vertical((data as i32) >> 16)),
         _ => None,
     }
 }
@@ -115,11 +153,40 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
     if m.flags & LLMHF_INJECTED != 0 {
         return next();
     }
+    if matches!(
+        msg as u32,
+        WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_XBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+    ) {
+        ACTIVE.with(|s| {
+            if let Ok(mut state) = s.try_borrow_mut() {
+                if let Some(rt) = state.as_mut() {
+                    rt.pointer_change(msg as u32, m.mouseData, (m.pt.x, m.pt.y));
+                }
+            }
+        });
+    }
     let Some(event) = decode(msg as u32, m.mouseData) else {
         return next();
     };
+    let vertical = matches!(event, Event::Vertical(_));
+    let wheel = matches!(event, Event::Wheel(_) | Event::Vertical(_));
+    if vertical
+        && !ACTIVE.with(|s| {
+            s.try_borrow().is_ok_and(|slot| {
+                slot.as_ref()
+                    .is_some_and(|r| r.router.scroll != Scroll::default())
+            })
+        })
+    {
+        return next();
+    }
     let focus = GetForegroundWindow() as usize;
-    let wheel = matches!(event, Event::Wheel(_));
     let skip = modifier_down();
     let under_cursor = GetAncestor(WindowFromPoint(m.pt), GA_ROOT) as usize;
     let mut blocked = None;
@@ -133,7 +200,14 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
         if r.stopped.load(Ordering::Acquire) {
             return Decision::Pass;
         }
-        let target = if focus != r.target || skip || under_cursor == r.window {
+        // Native fallback must not steal a click that would focus a different app.
+        let native = matches!(event, Event::Down(i) if r.current[i].action == 0);
+        let target = if r.suspended.load(Ordering::Acquire)
+            || focus != r.target
+            || skip
+            || under_cursor == r.window
+            || (vertical || native) && under_cursor != focus
+        {
             0
         } else {
             focus
@@ -146,16 +220,15 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
         let decision = r
             .router
             .event(event, &buttons, (m.pt.x, m.pt.y), target, m.time);
-        if let Decision::Send(b, count) = decision {
-            if r.pending.len() >= 64
-                || PostThreadMessageW(GetCurrentThreadId(), DISPATCH, 0, 0) == 0
-            {
+        if !wheel {
+            r.sync_timer();
+        }
+        if !matches!(decision, Decision::Pass | Decision::Consume) {
+            if !r.queue(decision, target) {
                 blocked = Some(r.window);
                 if wheel {
                     return Decision::Pass;
                 }
-            } else {
-                r.pending.push_back((b, count, target));
             }
             return Decision::Consume;
         }
@@ -166,7 +239,7 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
     }
     match decision {
         Decision::Pass => next(),
-        Decision::Consume | Decision::Send(..) => 1,
+        _ => 1,
     }
 }
 fn keys(b: Binding) -> Vec<INPUT> {
@@ -234,10 +307,23 @@ pub unsafe fn emit(binding: Binding, target: usize) -> bool {
 }
 pub struct Hooks {
     stopped: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
     thread: u32,
     worker: Option<JoinHandle<()>>,
 }
 impl Hooks {
+    pub fn cancel_pending(&self) {
+        self.suspended.store(true, Ordering::Release);
+        unsafe {
+            PostThreadMessageW(self.thread, SUSPEND, 0, 0);
+        }
+    }
+    pub fn resume(&self) {
+        // Reopen input only after the hook thread has discarded all old work.
+        unsafe {
+            PostThreadMessageW(self.thread, RESUME, 0, 0);
+        }
+    }
     pub fn start(config: &Config, notify: HWND) -> Result<Option<Self>, String> {
         if !config.mouse_active() {
             return Ok(None);
@@ -249,6 +335,8 @@ impl Hooks {
         let config = config.clone();
         let window = notify as usize;
         let stopped = Arc::new(AtomicBool::new(false));
+        let suspended = Arc::new(AtomicBool::new(false));
+        let sleeping = suspended.clone();
         let quit = stopped.clone();
         let worker = thread::Builder::new()
             .name("Mouse shortcuts".into())
@@ -259,7 +347,11 @@ impl Hooks {
                     s.replace(Some(Runtime {
                         window,
                         stopped: quit.clone(),
+                        suspended: sleeping.clone(),
+                        native: false,
                         pending: VecDeque::with_capacity(64),
+                        timer: 0,
+                        guide: false,
                         config,
                         target: 0,
                         current: Buttons::default(),
@@ -285,32 +377,40 @@ impl Hooks {
                 if !focus.is_null() && !hook.is_null() && tx.send(GetCurrentThreadId()).is_ok() {
                     while !quit.load(Ordering::Acquire) && GetMessageW(&mut m, null_mut(), 0, 0) > 0
                     {
-                        if m.message == DISPATCH {
-                            let action = ACTIVE.with(|s| {
-                                s.borrow_mut().as_mut().and_then(|r| r.pending.pop_front())
+                        if m.message == SUSPEND {
+                            ACTIVE.with(|s| {
+                                if let Some(rt) = s.borrow_mut().as_mut() {
+                                    rt.select_profile(0, None);
+                                }
                             });
-                            if let Some((binding, count, target)) = action {
-                                for _ in 0..count {
-                                    if quit.load(Ordering::Acquire)
-                                        || GetForegroundWindow() as usize != target
-                                    {
-                                        break;
+                        } else if m.message == RESUME {
+                            foreground(GetForegroundWindow());
+                            sleeping.store(false, Ordering::Release);
+                        } else if m.message == DISPATCH {
+                            let action = ACTIVE.with(|s| {
+                                s.borrow_mut().as_mut().and_then(|r| {
+                                    let item = r.pending.pop_front()?;
+                                    if matches!(item.0, Decision::Click(..)) {
+                                        r.pending_changed();
                                     }
-                                    if binding.ui_action() {
-                                        PostMessageW(
-                                            window as HWND,
-                                            UI_ACTION,
-                                            binding.action as usize,
-                                            target as isize,
-                                        );
-                                        break;
-                                    }
-                                    if !emit(binding, target) {
-                                        PostMessageW(window as HWND, FAILED, 0, 0);
-                                        break;
-                                    }
+                                    Some(item)
+                                })
+                            });
+                            if let Some((decision, target, time)) = action {
+                                if GetTickCount().wrapping_sub(time) < ACTION_LIMIT_MS
+                                    && !dispatch::deliver(
+                                        window as HWND,
+                                        decision,
+                                        target,
+                                        &quit,
+                                        &sleeping,
+                                    )
+                                {
+                                    PostMessageW(window as HWND, FAILED, 0, 0);
                                 }
                             }
+                        } else if m.message == WM_TIMER && m.hwnd.is_null() {
+                            dispatch::tick(m.wParam);
                         } else {
                             DispatchMessageW(&m);
                         }
@@ -322,12 +422,16 @@ impl Hooks {
                 if !focus.is_null() {
                     UnhookWinEvent(focus);
                 }
-                ACTIVE.with(|s| s.replace(None));
+                if let Some(mut runtime) = ACTIVE.with(|s| s.replace(None)) {
+                    runtime.router.cancel();
+                    runtime.sync_timer();
+                }
             })
             .map_err(|e| e.to_string())?;
         match rx.recv_timeout(std::time::Duration::from_secs(4)) {
             Ok(thread) => Ok(Some(Self {
                 stopped,
+                suspended,
                 thread,
                 worker: Some(worker),
             })),
@@ -351,6 +455,52 @@ impl Drop for Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn runtime(config: Config) -> Runtime {
+        Runtime {
+            window: 1,
+            stopped: Arc::new(AtomicBool::new(false)),
+            suspended: Arc::new(AtomicBool::new(false)),
+            native: false,
+            pending: VecDeque::new(),
+            timer: 0,
+            guide: false,
+            config,
+            target: 0,
+            current: Buttons::default(),
+            router: Router::default(),
+        }
+    }
+    #[test]
+    fn pointer_changes_cancel_native_clicks_before_and_after_queueing() {
+        for (msg, data, pos) in [
+            (WM_MOUSEWHEEL, 0, (0, 0)),
+            (WM_MOUSEHWHEEL, 0, (0, 0)),
+            (WM_LBUTTONDOWN, 0, (0, 0)),
+            (WM_RBUTTONDOWN, 0, (0, 0)),
+            (WM_XBUTTONDOWN, 0x10000, (0, 0)),
+            (WM_MOUSEMOVE, 0, (0, 9)),
+        ] {
+            let mut rt = runtime(Config::default());
+            rt.router.double[2] = Binding::preset(5);
+            for e in [Event::Down(2), Event::Up(2)] {
+                rt.router.event(e, &rt.current, (0, 0), 2, 0);
+            }
+            rt.pending.push_back((Decision::Click(2, (0, 0)), 2, 0));
+            rt.pending_changed();
+            rt.pointer_change(msg, data, pos);
+            assert!(!rt.native && rt.pending.is_empty() && !rt.router.timed());
+            assert_eq!(rt.router.tick(2, 301, (0, 0), 2, false), Decision::Consume);
+        }
+        let mut rt = runtime(Config::default());
+        rt.router.hold[2] = Binding::preset(5);
+        rt.router.event(Event::Down(2), &rt.current, (0, 0), 2, 0);
+        rt.pending_changed();
+        rt.pointer_change(WM_MOUSEMOVE, 0, (80, 0));
+        assert_eq!(
+            rt.router.event(Event::Up(2), &rt.current, (0, 0), 2, 600),
+            Decision::Consume
+        );
+    }
     #[test]
     fn standard_mouse_gestures_switch_together_with_buttons_and_cancel_on_refocus() {
         let mut config = Config::default();
@@ -358,25 +508,35 @@ mod tests {
         config.gestures[1] = Binding::preset(5);
         let index = config.add_app(r"C:\Apps\Demo.exe".into()).unwrap();
         config.set_gesture(index, 1, Binding::preset(6));
-        let mut rt = Runtime {
-            window: 1,
-            stopped: Arc::new(AtomicBool::new(false)),
-            pending: VecDeque::new(),
-            config,
-            target: 0,
-            current: Buttons::default(),
-            router: Router::default(),
-        };
+        config.profiles[index].double[0] = Binding::preset(7);
+        config.profiles[index].hold[2] = Binding::preset(GUIDE);
+        config.profiles[index].scroll.speed = 150;
+        let mut rt = runtime(config);
         let event =
             |rt: &mut Runtime, event, x| rt.router.event(event, &rt.current, (x, 0), rt.target, 0);
         rt.select_profile(2, Some(r"c:\APPS\Demo.exe"));
+        assert_eq!(
+            event(&mut rt, Event::Vertical(120), 0),
+            Decision::Scroll(180)
+        );
+        assert_eq!(event(&mut rt, Event::Down(0), 0), Decision::Consume);
+        assert_eq!(event(&mut rt, Event::Up(0), 0), Decision::Consume);
+        assert!(rt.router.timed());
         assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
+        assert_eq!(
+            rt.router.tick(2, HOLD_MS, (-48, 0), 2, true),
+            Decision::Consume
+        );
+        assert!(!rt.router.guide_visible());
         assert_eq!(
             event(&mut rt, Event::Up(2), -48),
             Decision::Send(Binding::preset(6), 1)
         );
         assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
         rt.select_profile(3, Some(r"C:\Other\Demo.exe"));
+        assert!(!rt.router.timed());
+        assert_eq!(event(&mut rt, Event::Vertical(120), 0), Decision::Pass);
+        assert_eq!(event(&mut rt, Event::Down(0), 0), Decision::Pass);
         assert_eq!(event(&mut rt, Event::Up(2), -48), Decision::Consume);
         assert_eq!(event(&mut rt, Event::Down(2), 0), Decision::Consume);
         assert_eq!(
@@ -397,15 +557,27 @@ mod tests {
         let hooks = Hooks::start(&config, null_mut()).unwrap().unwrap();
         let flag = hooks.stopped.clone();
         assert!(!flag.load(Ordering::Acquire));
+        hooks.cancel_pending();
+        assert!(hooks.suspended.load(Ordering::Acquire));
+        hooks.resume();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while hooks.suspended.load(Ordering::Acquire) && std::time::Instant::now() < end {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!hooks.suspended.load(Ordering::Acquire));
         drop(hooks);
         assert!(flag.load(Ordering::Acquire));
     }
     #[test]
     fn limits_inputs() {
-        for k in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONUP, WM_MOUSEWHEEL] {
+        for k in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONUP] {
             assert!(decode(k, 0).is_none())
         }
         assert!(matches!(decode(WM_MBUTTONDOWN, 0), Some(Event::Down(2))));
+        assert!(matches!(
+            decode(WM_MOUSEWHEEL, 0xff880000),
+            Some(Event::Vertical(-120))
+        ));
         assert!(matches!(
             decode(WM_XBUTTONDOWN, 0x10000),
             Some(Event::Down(0))

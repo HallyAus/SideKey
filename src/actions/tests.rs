@@ -1,4 +1,30 @@
 use super::*;
+#[test]
+fn app_rings_override_independently_and_inherit_shared_routines() {
+    let mut cfg = crate::model::Config::default();
+    let i = cfg.add_app(r"C:\Examples\Design.exe".into()).unwrap();
+    let mut next = cfg.actions.scoped(&cfg.profiles[i]);
+    let old = cfg.actions.ring;
+    next.ring[0] = Binding::preset(33);
+    next.routines[0].name = "Design tools".to_string();
+    cfg.actions.apply_editor(&mut cfg.profiles[i], next.clone());
+    assert!(cfg.check());
+    assert_eq!(cfg.actions.ring, old);
+    assert_eq!(cfg.actions.scoped(&cfg.profiles[i]), next);
+    assert_eq!(cfg.actions.routines[0].name, "Design tools");
+    let data = serde_json::to_vec(&cfg.portable()).unwrap();
+    let rebuilt: crate::model::Config = serde_json::from_slice(&data).unwrap();
+    assert_eq!(rebuilt.profiles[i].ring, Some(next.ring));
+    let mut keys = cfg.keyboard;
+    keys[15] = Binding::preset(5);
+    cfg.profiles[i].keys = Some(keys);
+    assert!(!cfg.check());
+    cfg.profiles[i].ring = None;
+    assert!(cfg.check());
+    assert_eq!(cfg.actions.scoped(&cfg.profiles[i]).ring, old);
+    cfg.profiles[0].ring = Some(old);
+    assert!(!cfg.check());
+}
 
 #[test]
 fn serialization_labels_and_defaults() {

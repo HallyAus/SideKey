@@ -26,9 +26,21 @@ use crate::{actions, battery, hosts, keyboard, pointer, profiles, special, spotl
 mod art;
 mod draw;
 mod features;
+mod guide;
 mod indicator;
 mod insights;
-mod notices;
+pub(crate) mod notices;
+mod studio;
+const STUDIO: u32 = 240;
+const UNDO_EDIT: u32 = 241;
+const RESTORE_EDIT: u32 = 242;
+const TRAY_BATTERY: u32 = 243;
+const GLOBAL_RING: u32 = 244;
+const STUDIO_REFRESH: u32 = 245;
+const GUIDE_PREVIEW: u32 = 246;
+const PRESSES: u32 = 250;
+const SAMPLE: usize = 124;
+const GUIDE_TIMEOUT: usize = 125;
 mod precision;
 mod transfer;
 mod tray;
@@ -119,6 +131,9 @@ unsafe fn msg(h: HWND, s: &str, style: u32) -> i32 {
 }
 type HardwareViews = [Vec<(String, String)>; 2];
 struct App {
+    journal: RefCell<studio::Journal>,
+    stats: Cell<studio::Stats>,
+    guide: Cell<HWND>,
     insights: insights::Insights,
     precision: RefCell<Option<precision::Precision>>,
     indicator: indicator::Overlay,
@@ -168,6 +183,7 @@ struct App {
     pending: Cell<Option<pointer::Pointer>>,
     batteries: Cell<[Option<u8>; 2]>,
     battery_time: Cell<Option<SYSTEMTIME>>,
+    last_recheck: Cell<Option<std::time::Instant>>,
     cached: Cell<bool>,
     reading: Cell<bool>,
     start_ok: Cell<bool>,
@@ -337,12 +353,17 @@ impl App {
                 .filter(|i| !matches!(i, 5..=9 | 21 | 23 | 27 | 28 | 31 | 32)),
         );
         order.extend(
-            (52..ACTIONS.len()).filter(|&id| !matches!(id as u8, OPEN_CODEX | OPEN_CHATGPT)),
+            (52..ACTIONS.len())
+                .filter(|&id| !matches!(id as u8, OPEN_CODEX | OPEN_CHATGPT | GUIDE)),
         );
+        if self.page.get() == PRESSES && self.slot.get().is_some_and(|s| (6..9).contains(&s)) {
+            order.insert(1, GUIDE as usize);
+        }
         let cfg = self.edit.borrow();
         order.retain(|&i| {
             let (label, name, ..) = ACTIONS[i];
             (i != GESTURE as usize
+                || self.page.get() == PRESSES && self.slot.get().is_some_and(|s| s < 3)
                 || self.page.get() == MOUSE
                     && self.slot.get().is_some_and(|s| s < 3 || matches!(s, 5 | 6)))
                 && (label.to_lowercase().contains(&q)
@@ -361,7 +382,9 @@ impl App {
         order
     }
     fn label(&self, b: Binding) -> String {
-        if self.page.get() == GESTURES && self.index.get() != 0 && b.action == 0 {
+        if self.page.get() == PRESSES && self.slot.get().is_some_and(|s| s >= 3) && b.action == 0 {
+            "Off".into()
+        } else if self.page.get() == GESTURES && self.index.get() != 0 && b.action == 0 {
             "Use All apps".into()
         } else if (43..=48).contains(&b.action) || b.action == CUSTOM {
             self.edit.borrow().actions.title(b)
@@ -371,7 +394,9 @@ impl App {
     }
     fn binding(&self, i: usize) -> Binding {
         let edit = self.edit.borrow();
-        if self.page.get() == KEYS {
+        if self.page.get() == PRESSES {
+            edit.profiles[self.index.get()].press(i)
+        } else if self.page.get() == KEYS {
             profiles::keys(&edit, self.index.get())[i]
         } else if self.page.get() == SPECIAL_KEYS {
             edit.special.keys[i]
@@ -424,6 +449,13 @@ impl App {
             return;
         }
         self.page.set(p);
+        KillTimer(self.h, SAMPLE);
+        if p == STUDIO {
+            self.start_stats();
+            if self.insights.traffic.lock().is_ok_and(|u| u.is_none()) {
+                self.read_insights();
+            }
+        }
         self.status.set("");
         if p == INSIGHTS && !cfg!(test) && !self.path.as_os_str().is_empty() {
             self.read_insights()
@@ -454,6 +486,10 @@ impl App {
     }
     unsafe fn assign(&self, b: Binding) {
         let Some(i) = self.slot.get() else { return };
+        if self.page.get() == PRESSES {
+            self.assign_press(i, b);
+            return;
+        }
         if self.page.get() == KEYS {
             let mut proposed = profiles::keys(&self.edit.borrow(), self.index.get());
             proposed[i] = b;
@@ -495,6 +531,14 @@ impl App {
         self.status.set("");
         self.drawer(None);
     }
+    unsafe fn clear_hook_posts(&self) {
+        // Stop old posts from invoking an action after a configuration swap.
+        let mut msg = MSG::default();
+        for id in [input::UI_ACTION, input::GUIDE_VISIBILITY] {
+            while PeekMessageW(&mut msg, self.h, id, id, PM_REMOVE) != 0 {}
+        }
+        self.hide_guide();
+    }
     unsafe fn stop(&self) -> Result<(), String> {
         self.dismiss();
         self.cancel_mic();
@@ -502,9 +546,11 @@ impl App {
         let dpi = self.precision.take().map(|mut p| p.finish()).transpose();
         self.cancel_edge();
         actions::cancel();
+        self.hide_guide();
         spotlight::cancel();
         self.stop_locks();
         self.hooks.borrow_mut().take();
+        self.clear_hook_posts();
         self.watch.borrow_mut().take();
         self.shortcuts.borrow_mut().take();
         self.keymap.set(None);
@@ -552,6 +598,10 @@ impl App {
             return false;
         }
         let cfg = self.edit.borrow().clone();
+        if let Some(problem) = studio::conflict(&cfg) {
+            self.prompt(&problem);
+            return false;
+        }
         if !cfg.check() {
             self.prompt(if cfg.output_conflict(){"A mouse, gesture or special key sends a key that has its own assignment. Remove one of the assignments before saving."}else{"Check the shortcuts and Smart Actions before saving. A key sent by an action cannot trigger another assigned key."});
             return false;
@@ -594,7 +644,8 @@ impl App {
         let result = crate::model::save(&self.path, &self.source.borrow(), &cfg);
         match result {
             Ok(raw) => {
-                let start_reading = (cfg.battery_history && !self.saved.borrow().battery_history)
+                let start_reading = (cfg.tray_battery && !self.saved.borrow().tray_battery)
+                    || (cfg.battery_history && !self.saved.borrow().battery_history)
                     || (cfg.battery_alerts() && !self.saved.borrow().battery_alerts());
                 if local_only {
                     if let Some(w) = added_watch {
@@ -611,6 +662,7 @@ impl App {
                 }
                 self.source.replace(Some(raw));
                 self.saved.replace(cfg);
+                self.journal.borrow_mut().clear();
                 if start_reading && !self.paused.get() && !cfg!(test) {
                     if self.reading.get() {
                         self.queued.set(true);
@@ -672,7 +724,31 @@ impl App {
             self.refresh(id as usize - 1);
         }
     }
-    unsafe fn command(&self, id: u32, _code: u32) {
+    unsafe fn command(&self, id: u32, code: u32) {
+        let keep = !matches!(
+            id,
+            SAVE | UNDO_EDIT
+                | EXIT
+                | REVERT
+                | PAUSE
+                | OPEN
+                | REFRESH
+                | STUDIO_REFRESH
+                | PREVIEW_LOCK..=223
+        );
+        let before = keep.then(|| self.edit.borrow().clone());
+        self.dispatch(id, code);
+        if let Some(old) = before {
+            if old != *self.edit.borrow() {
+                self.journal.borrow_mut().record(&old);
+                self.invalidate();
+            }
+        }
+        if id == REVERT {
+            self.journal.borrow_mut().clear();
+        }
+    }
+    unsafe fn dispatch(&self, id: u32, _code: u32) {
         let page = self.page.get();
         match id {
             HOME..=SETTINGS
@@ -685,7 +761,11 @@ impl App {
             STATS_REFRESH if page == INSIGHTS => self.read_insights(),
             HISTORY | PRECISION | INDICATORS if page == INSIGHTS => self.insight_setting(id),
             INDICATORS if page == ALERTS => self.insight_setting(id),
-            LOCK_CAPS..=PREVIEW_LOCK if page == ALERTS => self.alert_choice(id),
+            STUDIO | PRESSES => self.page(id),
+            251..=257 | RESET if page == PRESSES => self.press_command(id),
+            UNDO_EDIT => self.undo(),
+            RESTORE_EDIT..=GUIDE_PREVIEW if page == STUDIO => self.studio_command(id),
+            LOCK_CAPS..=notices::LAST_SETTING if page == ALERTS => self.alert_choice(id),
             SEND_TEXT..=SYNC_REFRESH | ITEM..=NEWER => self.transfer(id),
             201..=208 => self.device_tool(id),
             PACKS => {
@@ -701,13 +781,7 @@ impl App {
                     self.refresh(changed);
                 }
             }
-            ACTIONS_EDITOR => {
-                let draft = self.edit.borrow().actions.clone();
-                if let Some(new) = actions::configure(self.h, &draft) {
-                    self.edit.borrow_mut().actions = new;
-                    self.invalidate()
-                }
-            }
+            ACTIONS_EDITOR => self.configure_ring(),
             REVERT => {
                 self.edit.replace(self.saved.borrow().clone());
                 self.refresh(0)
@@ -728,7 +802,8 @@ impl App {
             NOTICES => {
                 let mut cfg = self.edit.borrow_mut();
                 cfg.notifications = !cfg.notifications;
-                if cfg.notifications && !cfg.lock_alerts() && !cfg.battery_alerts() {
+                if cfg.notifications && !cfg.alerts.locks.contains(&true) && !cfg.alerts.low_battery
+                {
                     cfg.alerts = Alerts::default();
                 }
                 drop(cfg);
@@ -828,6 +903,7 @@ impl App {
                 if page == KEYS && slot == 11 {
                     self.prompt("F12 is reserved by Windows.")
                 } else if page == KEYS
+                    || page == PRESSES && slot < 9
                     || page == MOUSE && slot < 7
                     || page == GESTURES && slot < 5
                     || page == SPECIAL_KEYS && slot < special::KEYS.len()
@@ -932,6 +1008,9 @@ impl App {
     }
     unsafe fn open(&self) {
         ShowWindow(self.h, SW_RESTORE);
+        if self.page.get() == STUDIO {
+            self.start_stats();
+        }
         SetForegroundWindow(self.h);
         if self.reading.get() {
             if features::Poll::for_page(self.page.get()) != features::Poll::Battery {
@@ -976,6 +1055,7 @@ impl App {
                     }
                 }
                 IDNO => {
+                    self.journal.borrow_mut().clear();
                     self.edit.replace(self.saved.borrow().clone());
                     self.refresh(0);
                 }
@@ -986,6 +1066,7 @@ impl App {
             && (self.saved.borrow().active() || spotlight::active() || self.edge.borrow().is_some())
             && self.tray.get()
         {
+            KillTimer(self.h, SAMPLE);
             ShowWindow(self.h, SW_HIDE);
         } else {
             DestroyWindow(self.h);
@@ -1002,7 +1083,15 @@ impl App {
             ..Default::default()
         };
         self.fill_tip(&mut n);
+        let badge = if add {
+            self.tray_badge(&mut n)
+        } else {
+            null_mut()
+        };
         let ok = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &n) != 0;
+        if !badge.is_null() {
+            DestroyIcon(badge);
+        }
         self.tray.set(add && ok);
         ok
     }
@@ -1013,6 +1102,7 @@ impl App {
             return;
         }
         AppendMenuW(menu, MF_STRING, OPEN as usize, w!("Open SideKey"));
+        AppendMenuW(menu, MF_STRING, STUDIO as usize, w!("Studio…"));
         AppendMenuW(menu, MF_STRING, ALERTS as usize, w!("Notifications…"));
         AppendMenuW(
             menu,
@@ -1073,7 +1163,7 @@ impl App {
         DestroyMenu(menu);
         PostMessageW(self.h, WM_NULL, 0, 0);
         if id > 0 {
-            if matches!(id as u32, INSIGHTS | ALERTS) {
+            if matches!(id as u32, INSIGHTS | ALERTS | STUDIO) {
                 ShowWindow(self.h, SW_RESTORE);
                 SetForegroundWindow(self.h);
             }
@@ -1101,6 +1191,29 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         indicator::MIC => app.mic_done(a),
         WM_TIMER if a == indicator::TIMER => app.indicator_tick(),
         crate::assistants::FAILED => app.launch_failed(a as u8),
+        WM_TIMER if a == SAMPLE => {
+            if app.page.get() == STUDIO && IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
+                app.sample_stats();
+            } else {
+                KillTimer(h, SAMPLE);
+            }
+        }
+        WM_SIZE if a as u32 == SIZE_RESTORED && app.page.get() == STUDIO => app.start_stats(),
+        input::GUIDE_VISIBILITY => {
+            if a == 1
+                && app.hooks.borrow().is_some()
+                && !app.insights.suspending.get()
+                && !app.insights.ending_session.get()
+                && !app.paused.get()
+                && b != 0
+                && GetForegroundWindow() == b as HWND
+            {
+                app.show_guide(b as HWND)
+            } else {
+                app.hide_guide()
+            }
+        }
+        WM_TIMER if a == GUIDE_TIMEOUT => app.hide_guide(),
         TRAFFIC_DONE => {
             app.insights.busy.set(false);
             app.invalidate();
@@ -1115,10 +1228,20 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
                     .ending_session
                     .set(m == WM_QUERYENDSESSION || a != 0);
                 if m == WM_ENDSESSION && a == 0 {
+                    if !app.insights.suspending.get() {
+                        if let Some(hooks) = app.hooks.borrow().as_ref() {
+                            hooks.resume();
+                        }
+                    }
                     app.start_locks(&app.saved.borrow());
                     return 0;
                 }
             }
+            if let Some(hooks) = app.hooks.borrow().as_ref() {
+                hooks.cancel_pending();
+            }
+            app.clear_hook_posts();
+            actions::cancel();
             app.stop_locks();
             app.dismiss();
             app.cancel_mic();
@@ -1140,6 +1263,12 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             ) =>
         {
             let was_suspended = app.insights.suspending.replace(false);
+            if was_suspended && !app.insights.ending_session.get() {
+                app.clear_hook_posts();
+                if let Some(hooks) = app.hooks.borrow().as_ref() {
+                    hooks.resume();
+                }
+            }
             if !was_suspended && a as u32 == PBT_APMRESUMESUSPEND {
                 return 1;
             }
@@ -1155,6 +1284,18 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         }
         special::STATUS => {
             if app.service.borrow().as_ref().is_some_and(|s| s.owns(a)) {
+                let ready = app
+                    .service
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| tray::ready(&app.saved.borrow().special, s.online()));
+                if ready
+                    && !app.paused.get()
+                    && !app.insights.suspending.get()
+                    && !app.writing.get()
+                {
+                    app.recheck_levels();
+                }
                 app.update_tip();
                 app.invalidate();
             }
@@ -1190,7 +1331,10 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             }
         }
         input::UI_ACTION => {
-            if app.hooks.borrow().is_some() {
+            if app.hooks.borrow().is_some()
+                && !app.insights.suspending.get()
+                && !app.insights.ending_session.get()
+            {
                 app.route(
                     Binding {
                         action: a as u8,
@@ -1266,13 +1410,22 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             }
         }
         WM_KEYDOWN if matches!(a as u16, VK_RETURN | VK_SPACE) => app.command(app.hover.get(), 0),
+        WM_KEYDOWN
+            if a as u16 == VK_Z
+                && GetKeyState(VK_CONTROL as i32) < 0
+                && app.slot.get().is_none()
+                && app.can_undo() =>
+        {
+            app.command(UNDO_EDIT, 0)
+        }
         WM_KEYDOWN if a as u16 == VK_S && GetKeyState(VK_CONTROL as i32) < 0 => {
             app.command(SAVE, 0)
         }
         WM_CTLCOLOREDIT if b as HWND == app.child(SEARCH) => {
-            SetBkColor(a as HDC, 0);
-            SetTextColor(a as HDC, 0xffffff);
-            return GetStockObject(BLACK_BRUSH) as isize;
+            SetBkColor(a as HDC, 0x1C130C);
+            SetTextColor(a as HDC, 0xFAF5EF);
+            SetDCBrushColor(a as HDC, 0x1C130C);
+            return GetStockObject(DC_BRUSH) as isize;
         }
         ACTIVE_INPUT => {
             // Read-only liveness probe for a tray launch. Never report active
@@ -1367,7 +1520,9 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         WM_TIMER if a == 44 => {
             if (IsWindowVisible(h) != 0 && IsIconic(h) == 0)
                 || (!app.paused.get()
-                    && (app.saved.borrow().battery_alerts() || app.saved.borrow().battery_history))
+                    && (app.saved.borrow().battery_alerts()
+                        || app.saved.borrow().battery_history
+                        || app.saved.borrow().tray_battery))
             {
                 app.refresh_battery();
             }
@@ -1444,6 +1599,10 @@ unsafe fn make(
         return Err("Unable to open the SideKey window.".into());
     }
     let app = Rc::new(App {
+        last_recheck: Default::default(),
+        journal: Default::default(),
+        stats: Default::default(),
+        guide: Default::default(),
         insights: Default::default(),
         precision: Default::default(),
         indicator: Default::default(),
@@ -1547,6 +1706,8 @@ unsafe fn run() -> Result<(), String> {
             TOOLS,
             INSIGHTS,
             ALERTS,
+            STUDIO,
+            PRESSES,
             HOME,
         ] {
             app.page(page);
@@ -1611,7 +1772,9 @@ unsafe fn run() -> Result<(), String> {
     if background
         && tray
         && !app.paused.get()
-        && (app.saved.borrow().battery_alerts() || app.saved.borrow().battery_history)
+        && (app.saved.borrow().battery_alerts()
+            || app.saved.borrow().battery_history
+            || app.saved.borrow().tray_battery)
     {
         app.refresh_battery()
     }
@@ -1857,6 +2020,33 @@ mod tests {
             if std::env::var_os("SIDEKEY_LIVE_VIEW").is_none() {
                 app.batteries.set([Some(80), Some(70)]);
                 render(&app, "example.bmp");
+                let original = app.edit.borrow().clone();
+                app.command(STUDIO, 0);
+                render(&app, "studio.bmp");
+                app.command(TRAY_BATTERY, 0);
+                assert!(app.edit.borrow().tray_battery);
+                app.command(UNDO_EDIT, 0);
+                assert_eq!(*app.edit.borrow(), original);
+                app.command(PRESSES, 0);
+                app.command(ROW + 6, 0);
+                assert!(app.candidates().contains(&(GUIDE as usize)));
+                render(&app, "hold-picker.bmp");
+                app.command(SELECT + GUIDE as u32, 0);
+                app.command(257, 0);
+                assert_eq!(
+                    app.edit.borrow().profiles[0].hold[0],
+                    Binding::preset(GUIDE)
+                );
+                assert!(app.edit.borrow().profiles[0].scroll.reverse);
+                render(&app, "presses.bmp");
+                app.show_guide(null_mut());
+                assert!(!app.guide.get().is_null());
+                app.hide_guide();
+                assert!(app.guide.get().is_null());
+                app.command(UNDO_EDIT, 0);
+                app.command(UNDO_EDIT, 0);
+                assert_eq!(*app.edit.borrow(), original);
+                app.command(HOME, 0);
                 app.batteries.set([None, None]);
             }
             render(&app, "home.bmp");

@@ -28,9 +28,37 @@ To keep using it, put the executable in a permanent folder before enabling sign-
 ## Getting started
 
 1. Open **SideKey** and select the mouse or keyboard image. If only the Bolt receiver is shown, wake the device and select **Refresh**.
-2. Select a button label or key. Use the action search or choose **Custom shortcut**. **Add application** creates a profile tied to the full executable path. Profiles can change the five standard mouse inputs, Windows keyboard shortcuts and gesture actions. Hardware button assignments, the ring and named routines are shared across apps.
+2. Select a button label or key. Use the action search or choose **Custom shortcut**. **Add application** creates a profile tied to the full executable path. Profiles can change the five standard mouse inputs, Windows keyboard shortcuts and gesture actions. Hardware button assignments and named routines are shared. Each app can have its own ring, press actions and vertical scroll settings.
 3. **Save changes** activates your draft. **Discard edits** returns to the saved configuration. Each direct hardware adjustment and Windows pointer change has its own confirmation. Saving a profile never applies its saved Options+ DPI or switches a paired channel.
 4. Closing the window keeps enabled shortcuts, notifications, an armed edge switch or an active pointer effect in the tray. Right-click the tray icon to pause, resume or quit. Start at sign-in is optional. It only runs a saved active configuration.
+
+## SideKey 3.0
+
+The new home screen separates the profile being edited from the one currently active. Open **Studio** for mouse behaviour, shortcut review, alerts and process statistics. Existing profiles keep their assignments on upgrade.
+
+![Studio in a demonstration profile](docs/studio.png)
+
+### Mouse controls
+
+* In **Press & scroll**, choose a single press, double press or hold on Back, Forward or Middle click. A double press waits up to 300 ms for the second tap. A hold takes 500 ms. Unconfigured buttons keep their original behaviour. Assigning a second action to Middle click takes over its native drag, so leave double and hold off for CAD controls that need it.
+* Choose **Shortcut guide** as a hold action. Hold the button to see the current app's mapped controls, then release to hide the guide. **Studio > Preview** shows a draft for four seconds without changing your buttons.
+* Choose from six vertical scroll speeds between 50% and 300% or reverse scrolling for one app. Windows pointer and wheel settings remain separate.
+* Choose an app profile and **Edit ring** to customise its eight slots. Other apps keep following **All apps**. Use **Use global ring** to remove an override. Smart Action routines stay shared.
+
+![Press options and vertical scrolling](docs/presses.png)
+
+### Alerts and battery
+
+On **Notifications**, preview each lock key and pick one of nine positions, size, opacity, duration and animation. Motion respects Windows animation settings. **Presentation mode** hides alerts without stopping shortcuts. Operational warnings remain available. The optional **Battery in tray** icon shows the lowest available live reading. Hover for individual readings and the time of the last check. Appearance and tray preferences stay on this PC.
+
+![Notification controls using a sample profile](docs/notifications.png)
+
+### Editing and diagnostics
+
+* Studio checks the draft for shortcut conflicts. Windows can still refuse a registration when saving. **Undo** or **Ctrl + Z** outside the picker steps back through recent edits. History is limited to 16 changes or 512 KiB, whichever comes first. Saving or discarding clears the history.
+* **Restore previous save** loads the local settings backup into the editor for review, preserving your current Windows startup choice. Review any routine text before saving. It cannot reverse hardware, pointer or channel changes.
+* Studio samples private resident RAM, total working set and CPU while the page is visible. CPU uses one logical processor as 100%. The displayed 5 MB line is an idle target. Sample an active tray session separately to measure idle use. One MB is 1,000,000 bytes. The network card uses the same Windows history as **Battery & privacy**. No traffic record means usage is unknown.
+* There are 18 local action packs, including Bambu Studio, Fusion, Photoshop and two additional Codex and ChatGPT workspaces. [See the full controls](src/extensions/README.md). New packs and mappings are optional.
 
 ## Changes in 2.3.0
 
@@ -50,7 +78,7 @@ Open **Settings > Notifications > Customise** or right-click the tray icon and c
 Choose **Action packs**, review the destination and checked buttons, then select **Add to draft** and **Save changes**. A draft does not launch an app or change your live buttons.
 
 * **Codex + ChatGPT** offers Codex on Back and ChatGPT on Forward. Uncheck either assignment to keep its current action. You can also choose **Open Codex** and **Open ChatGPT** individually in the regular action picker, including for keyboard shortcuts and gestures.
-* **Codex controls** and **ChatGPT controls** are for the combined desktop app. They share the same executable profile. Choose one pack or mix selected rows. Applying both in full would replace the first set of assignments. The [action pack guide](src/extensions/README.md) lists the controls.
+* **Codex controls** and **ChatGPT controls** are for the combined desktop app. They share the same executable profile. Choose one pack or mix selected rows, including the new workspace options. Applying both in full would replace the first set of assignments. The [action pack guide](src/extensions/README.md) lists the controls.
 * The launch actions request a new local Codex thread or ChatGPT home. If the installed OpenAI package lacks the requested route, SideKey uses the corresponding official website in your default browser. Neither action includes a prompt, clipboard contents or project path.
 * Check the [desktop app's Windows shortcuts](https://learn.chatgpt.com/docs/app/commands) if you have customised them. Precision hold reserves Ctrl + Alt + P when enabled, which also pins or unpins a chat in the desktop app.
 
@@ -122,7 +150,7 @@ Each transfer is a readable .skx package. A SHA-256 checksum detects corruption.
 
 ## Action packs and device tools
 
-**Action packs** includes 13 local shortcut templates and an import and export dialog. A selected template creates a draft mapping. Save and activate it after review. See the [action pack guide](src/extensions/README.md). Vendor Marketplace packages and external plug-in code are unsupported.
+**Action packs** includes 18 local shortcut templates and an import and export dialog. A selected template creates a draft mapping. Save and activate it after review. See the [action pack guide](src/extensions/README.md). Vendor Marketplace packages and external plug-in code are unsupported.
 
 **Device tools** reads the firmware identifiers over Bolt. Wake either device and select **Refresh** if needed. Select a firmware card to open its release notes. The offline references checked on 22 December 2026 are [MX Master 3S 22.2.9](https://support.logi.com/hc/en-us/articles/30414245927063-Firmware-Release-Notes-MX-Master-3S) and [MX Keys S 81.2.17](https://support.logi.com/hc/en-us/articles/39066494614423-MX-Keys-S-Firmware-Release-Notes). The former addresses wheel scrolling and the latter prepares the keyboard for Enhanced Easy-Switch. These are published releases. An eligibility check for a particular device requires Options+.
 

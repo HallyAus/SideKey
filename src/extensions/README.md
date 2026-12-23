@@ -8,7 +8,7 @@ Review the five mouse controls. Click a row to exclude or include an assignment.
 
 ## Codex and ChatGPT
 
-The first three of the 13 built-in packs cover launching an assistant and using the [default Windows controls in the ChatGPT desktop app](https://learn.chatgpt.com/docs/app/commands).
+The first five of the 18 included packs cover launching an assistant and using the [default Windows controls in the ChatGPT desktop app](https://learn.chatgpt.com/docs/app/commands).
 
 | Mouse input | Codex + ChatGPT | Codex controls | ChatGPT controls |
 | --- | --- | --- | --- |
@@ -23,6 +23,20 @@ For launch buttons across apps, choose **Codex + ChatGPT** and check that the de
 **Codex controls** and **ChatGPT controls** share a single desktop profile. SideKey suggests an existing profile or offers to create one from the installed desktop app. If necessary, select **Choose profile** and locate `ChatGPT.exe`. Older `app\Codex.exe` installations are eligible only when the registered package identifies that exact desktop executable. The Codex command-line tool is excluded.
 
 To combine controls, add one pack to the draft, then open **Action packs** again and select only the rows you want to replace. Review the combined draft before saving. A side chat requires Codex mode. Custom shortcuts, the active view and the installed app version can change how a command works.
+
+## Additional packs in 3.0
+
+All presets are optional. Review the target executable before applying a draft. Application versions, shortcut preferences, keyboard layout and the active tool can affect the result.
+
+| Pack | Back | Forward | Middle | Tilt left | Tilt right |
+| --- | --- | --- | --- | --- | --- |
+| [Codex workspace](https://learn.chatgpt.com/docs/reference/commands) | Review changes | Toggle bottom panel | Copy working folder path | Previous chat | Next chat |
+| [ChatGPT workspace](https://learn.chatgpt.com/docs/app/commands) | Temporary chat | Keyboard shortcuts | Settings | Smaller text | Larger text |
+| [Bambu Studio views](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/KBShortcutsDialog.cpp) | Front | Rear | Isometric | Left | Right |
+| [Fusion 360 workspace](https://help.autodesk.com/view/fusion360/ENU/?contextId=GS-KEYBOARD-SHORTCUTS) | Browser | Next document | Keep current | ViewCube | Navigation bar |
+| [Photoshop canvas](https://helpx.adobe.com/photoshop/using/default-keyboard-shortcuts.html) | Undo | Redo | Fit to screen | Zoom out | Zoom in |
+
+The workspace packs share the ChatGPT desktop profile. Using the Codex folder command asks the app to copy a path to your clipboard. SideKey does not read it. In Bambu Studio uncheck Middle to preserve the existing camera drag. The Fusion pack leaves Middle untouched.
 
 ## Local JSON format
 

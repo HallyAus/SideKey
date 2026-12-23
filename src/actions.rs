@@ -103,6 +103,37 @@ impl Default for Actions {
     }
 }
 
+impl crate::model::Config {
+    pub fn rings_valid(&self) -> bool {
+        self.profiles.iter().enumerate().all(|(i, profile)| {
+            profile.ring.is_none_or(|buttons| {
+                if i == 0 {
+                    return false;
+                }
+                let mut actions = self.actions.clone();
+                actions.ring = buttons;
+                actions.compatible(profile.keys.as_ref().unwrap_or(&self.keyboard))
+            })
+        })
+    }
+}
+impl Actions {
+    pub fn scoped(&self, p: &crate::model::Profile) -> Self {
+        let mut cfg = self.clone();
+        cfg.ring = p.ring.unwrap_or(self.ring);
+        cfg
+    }
+    pub fn apply_editor(&mut self, p: &mut crate::model::Profile, mut next: Self) {
+        if p.exe.is_some() {
+            if next.ring != p.ring.unwrap_or(self.ring) {
+                p.ring = Some(next.ring);
+            }
+            next.ring = self.ring;
+        }
+        *self = next;
+    }
+}
+
 fn terminal(b: Binding) -> bool {
     match b.action {
         0 | GESTURE | RING..=MAGNIFY => false,

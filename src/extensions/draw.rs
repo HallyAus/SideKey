@@ -3,15 +3,15 @@ use super::*;
 const fn rgb(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xff00) | (c >> 16)
 }
-const BG: u32 = rgb(0x191919);
-const SIDE: u32 = rgb(0x222223);
-const PANEL: u32 = rgb(0x303031);
-const HOVER: u32 = rgb(0x434345);
-const FAINT: u32 = rgb(0xc6c7cc);
-const GRAY: u32 = rgb(0x9c9ca1);
-const MINT: u32 = rgb(0x00e5ce);
-const ACTIVE: u32 = rgb(0x144640);
-const WARNING: u32 = rgb(0xffbd82);
+const BG: u32 = rgb(0x101821);
+const SIDE: u32 = rgb(0x0c131c);
+const PANEL: u32 = rgb(0x192531);
+const HOVER: u32 = rgb(0x283847);
+const FAINT: u32 = rgb(0xa7bbca);
+const GRAY: u32 = rgb(0xa7bbca);
+const MINT: u32 = rgb(0x44ead2);
+const ACTIVE: u32 = rgb(0x163d41);
+const WARNING: u32 = rgb(0xffbf78);
 const WHITE: u32 = 0xffffff;
 
 pub(super) struct Theme {
