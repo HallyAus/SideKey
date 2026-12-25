@@ -45,6 +45,43 @@ impl Metric {
     }
 }
 
+const REOPEN: &str =
+    "The previous version of SideKey is still running. Exit SideKey and reopen it before measuring.";
+
+fn check_image_path(path: &[u16]) -> Result<(), &'static str> {
+    let path = String::from_utf16_lossy(path);
+    let name = path
+        .rsplit('\\')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name == "sidekey.exe" {
+        Ok(())
+    } else if name.starts_with("sidekey.") && name.ends_with(".rollback") {
+        Err(REOPEN)
+    } else {
+        Err("Could not confirm the SideKey executable.")
+    }
+}
+
+fn confirm_image(proc: &OwnedHandle) -> Result<(), &'static str> {
+    let mut path = vec![0u16; 32768];
+    let mut len = path.len() as u32;
+    // SAFETY: the buffer has the advertised length and proc keeps the handle open.
+    if unsafe {
+        QueryFullProcessImageNameW(
+            proc.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            path.as_mut_ptr(),
+            &mut len,
+        )
+    } == 0
+    {
+        return Err("Could not confirm the SideKey executable.");
+    }
+    check_image_path(&path[..len as usize])
+}
+
 struct Target {
     window: HWND,
     pid: u32,
@@ -66,17 +103,7 @@ impl Target {
                 return Err("Cannot read SideKey process counters.");
             }
             let proc = OwnedHandle::from_raw_handle(handle);
-            let mut path = vec![0u16; 32768];
-            let mut len = path.len() as u32;
-            if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
-                == 0
-                || !String::from_utf16_lossy(&path[..len as usize])
-                    .rsplit('\\')
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("SideKey.exe"))
-            {
-                return Err("Could not confirm the SideKey executable.");
-            }
+            confirm_image(&proc)?;
             Ok(Self {
                 window,
                 pid,
@@ -202,6 +229,8 @@ fn measure() -> Result<ExitCode, &'static str> {
         .checked_sub(begin)
         .ok_or("CPU time went backwards.")?;
     let elapsed = start.elapsed().as_secs_f64();
+    // An update can replace the file without changing the running PID.
+    confirm_image(&target.proc)?;
     let after = target.listener()?;
     println!("{count} samples over {elapsed:.2} s | hardware listener {after} at finish");
     resident.report("Private resident", count);
@@ -235,6 +264,68 @@ fn the_tray_target_is_strict_and_uses_decimal_bytes() {
     assert_eq!(m.sum, 12_999_999);
     assert_eq!(budget_status(false, m.peak), ExitCode::from(2));
     assert_eq!(budget_status(true, m.peak), ExitCode::SUCCESS);
+}
+
+#[test]
+fn running_a_previous_image_cannot_produce_a_fresh_measurement() {
+    let check = |s: &str| check_image_path(&s.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(check(r"C:\Sample\SIDEKEY.EXE"), Ok(()));
+    assert_eq!(check(r"C:\Sample\SideKey.3.0.0.rollback"), Err(REOPEN));
+    assert_eq!(check("SideKey.2.0.0.ROLLBACK"), Err(REOPEN));
+    for name in ["Other.exe", "SideKey.exe.tmp", "NotSideKey.exe", ""] {
+        assert!(check(name).is_err());
+        assert_ne!(check(name), Err(REOPEN));
+    }
+}
+
+#[test]
+fn native_counters_track_a_single_hidden_window_and_reject_changes() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentProcessId,
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP},
+    };
+    // SAFETY: the test owns an invisible, built in static control and observes
+    // its own PID. It neither looks up nor sends any message to a real app.
+    unsafe {
+        let pid = GetCurrentProcessId();
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+        assert!(!handle.is_null());
+        let proc = OwnedHandle::from_raw_handle(handle);
+        let window = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!window.is_null());
+        let mut target = Target {
+            window,
+            pid,
+            proc,
+            visible: false,
+        };
+        let start = target.ticks().unwrap();
+        let counters = target.memory().unwrap();
+        assert!(counters.WorkingSetSize >= counters.PrivateWorkingSetSize);
+        assert!(target.ticks().unwrap() >= start);
+        target.visible = true;
+        assert!(target.check().is_err());
+        target.visible = false;
+        target.pid = 0;
+        assert!(target.check().is_err());
+        target.pid = pid;
+        assert_ne!(DestroyWindow(window), 0);
+        assert!(target.check().is_err());
+    }
 }
 
 fn main() -> ExitCode {
