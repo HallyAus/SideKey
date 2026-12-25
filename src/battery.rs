@@ -41,8 +41,38 @@ pub fn live_settings() -> [Vec<(String, String)>; 2] {
     sample(true).settings
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Link {
+    #[default]
+    Unavailable,
+    Detected,
+    Busy,
+}
+impl Link {
+    pub fn from_message(value: isize) -> Self {
+        match value {
+            1 => Self::Detected,
+            2 => Self::Busy,
+            _ => Self::Unavailable,
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Detected => "Bolt receiver detected",
+            Self::Busy => "Receiver busy",
+            Self::Unavailable => "Receiver unavailable",
+        }
+    }
+}
+pub fn reading() -> ([Option<u8>; 2], Link) {
+    let data = sample(false);
+    (data.levels, data.link)
+}
+
+#[derive(Default, Clone)]
 struct Sample {
+    link: Link,
     levels: [Option<u8>; 2],
     settings: [Vec<(String, String)>; 2],
 }
@@ -51,18 +81,29 @@ fn sample(settings: bool) -> Sample {
     // Even after CancelIoEx, Windows may need time to release the overlapped
     // buffers. Bound the caller's wait without freeing outstanding buffers or
     // letting repeated requests pile up if a driver fails to acknowledge.
-    let (tx, rx) = mpsc::sync_channel(1);
+    // One receiver status, one partial result and a completed sample at most.
+    let (tx, rx) = mpsc::sync_channel(3);
     let deadline = Instant::now() + BUDGET;
     let task = std::thread::Builder::new()
         .name("Bolt battery".into())
         .spawn(move || {
             let Ok(guard) = TRANSPORT.try_lock() else {
+                let _ = tx.try_send(Sample {
+                    link: Link::Busy,
+                    ..Default::default()
+                });
                 return;
             };
             let Some(receiver) = Receiver::open(false) else {
                 return;
             };
-            let data = receiver.sample(deadline, settings);
+            let _ = tx.try_send(Sample {
+                link: Link::Detected,
+                ..Default::default()
+            });
+            let data = receiver.sample(deadline, settings, |partial| {
+                let _ = tx.try_send(partial.clone());
+            });
             drop(receiver);
             drop(guard);
             let _ = tx.send(data);
@@ -70,13 +111,18 @@ fn sample(settings: bool) -> Sample {
     if task.is_err() {
         return Sample::default();
     }
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .unwrap_or_default()
+    collect(&rx, deadline)
 }
 
-/// We never substitute an old Options+ value for an unavailable live reading.
-pub fn cached() -> bool {
-    false
+// A second device can be asleep long enough for a pending read to outlast
+// the caller's budget. Keep the validated result that already arrived.
+// No previous sample, estimate or Options+ profile value is substituted.
+fn collect(rx: &mpsc::Receiver<Sample>, deadline: Instant) -> Sample {
+    let mut latest = Sample::default();
+    while let Ok(reading) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        latest = reading;
+    }
+    latest
 }
 
 struct Handle(HANDLE);
@@ -367,9 +413,13 @@ impl Receiver {
         Some((query, [packet[2], packet[3]]))
     }
 
-    fn sample(&self, end: Instant, settings: bool) -> Sample {
+    fn sample(&self, end: Instant, settings: bool, publish: impl FnOnce(&Sample)) -> Sample {
         use Query::*;
-        let mut result = Sample::default();
+        let mut result = Sample {
+            link: Link::Detected,
+            ..Default::default()
+        };
+        let mut partial = Some(publish);
         let mut models = [None; SLOTS];
         // Follow each model's response immediately. Unpaired slots never
         // answer and waiting for them can let a quiet mouse go back to sleep.
@@ -436,6 +486,12 @@ impl Receiver {
                     None
                 }
             };
+            if let Some(send) = partial.take_if(|_| {
+                result.levels.iter().any(Option::is_some)
+                    || result.settings.iter().any(|s| !s.is_empty())
+            }) {
+                send(&result);
+            }
         }
         result
     }
@@ -485,6 +541,48 @@ fn decode_settings(index: usize, data: &[u8]) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_sleeping_peer_does_not_hide_a_verified_battery_reading() {
+        for levels in [[Some(80), None], [None, Some(54)]] {
+            let (tx, rx) = mpsc::sync_channel(3);
+            tx.send(Sample {
+                link: Link::Detected,
+                ..Sample::default()
+            })
+            .unwrap();
+            tx.send(Sample {
+                levels,
+                link: Link::Detected,
+                ..Sample::default()
+            })
+            .unwrap();
+            // The worker is still waiting for the other slot at the deadline.
+            let result = collect(&rx, Instant::now());
+            assert_eq!(result.levels, levels);
+            assert_eq!(result.link, Link::Detected);
+            drop(tx);
+            assert_eq!(collect(&rx, Instant::now()).levels, [None, None]);
+        }
+    }
+    #[test]
+    fn a_full_sample_replaces_a_partial_one_without_waiting_for_the_deadline() {
+        let (tx, rx) = mpsc::sync_channel(3);
+        for levels in [[None, None], [Some(50), None], [Some(50), Some(82)]] {
+            tx.send(Sample {
+                levels,
+                link: Link::Detected,
+                ..Sample::default()
+            })
+            .unwrap();
+        }
+        drop(tx);
+        let data = collect(&rx, Instant::now() + BUDGET);
+        assert_eq!(data.levels, [Some(50), Some(82)]);
+        for link in [Link::Busy, Link::Detected, Link::Unavailable] {
+            assert_eq!(Link::from_message(link as isize), link);
+        }
+        assert_eq!(Link::from_message(-1), Link::Unavailable);
+    }
     #[test]
     fn timeout_preserves_a_complete_read_and_distinguishes_cancellation() {
         let report = Some([0x11; 20]);

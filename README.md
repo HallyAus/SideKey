@@ -32,6 +32,14 @@ To keep using it, put the executable in a permanent folder before enabling sign-
 3. **Save changes** activates your draft. **Discard edits** returns to the saved configuration. Each direct hardware adjustment and Windows pointer change has its own confirmation. Saving a profile never applies its saved Options+ DPI or switches a paired channel.
 4. Closing the window keeps enabled shortcuts, notifications, an armed edge switch or an active pointer effect in the tray. Right-click the tray icon to pause, resume or quit. Start at sign-in is optional. It only runs a saved active configuration.
 
+## Changes in 3.0.1
+
+* **Quieter background checks.** SideKey checks for competing input managers before hardware actions and every two seconds while the listener runs. On supported Windows 11 systems it uses the [compact process list](https://learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation). If the list is unavailable or incomplete it uses the original Windows Tool Help check. Neither path stores process names.
+* **Reliable editing.** Pressing Ctrl+S again leaves the previous backup intact. Undo includes accepted synced profiles. Changing only **Start with Windows** leaves the device listeners running.
+* **Mouse and keyboard.** An unrelated click or a change of focused control cancels a pending tap. Rapid repeats keep their completed clicks. Fine scrolling carries fractional movement through direction changes. Mouse shortcuts for the microphone now use the same optional status indicator as keyboard shortcuts.
+* **Shortcut review.** Studio checks the ring used by each app and warns when a ring slot or a Smart Action uses the precision shortcut. Choose **View details** for the full explanation. The guide shows your custom keys, including F keys and Shift combinations.
+* **Device readings.** A sleeping device no longer hides a valid result that arrived for its partner. Each device can request a fresh reading after reconnecting. A busy receiver keeps previous readings marked **Last** and hides the tray percentage until the next live reading.
+
 ## SideKey 3.0
 
 The new home screen separates the profile being edited from the one currently active. Open **Studio** for mouse behaviour, shortcut review, alerts and process statistics. Existing profiles keep their assignments on upgrade.
@@ -55,7 +63,7 @@ On **Notifications**, preview each lock key and pick one of nine positions, size
 
 ### Editing and diagnostics
 
-* Studio checks the draft for shortcut conflicts. Windows can still refuse a registration when saving. **Undo** or **Ctrl + Z** outside the picker steps back through recent edits. History is limited to 16 changes or 512 KiB, whichever comes first. Saving or discarding clears the history.
+* Studio checks the draft for shortcut conflicts. Windows can still refuse a registration when saving. **Undo** or **Ctrl + Z** outside the picker steps back through recent edits. History is limited to 16 changes or 512 KiB of saved drafts, whichever comes first. Saving changes or discarding the draft clears the history.
 * **Restore previous save** loads the local settings backup into the editor for review, preserving your current Windows startup choice. Review any routine text before saving. It cannot reverse hardware, pointer or channel changes.
 * Studio samples private resident RAM, total working set and CPU while the page is visible. CPU uses one logical processor as 100%. The displayed 5 MB line is an idle target. Sample an active tray session separately to measure idle use. One MB is 1,000,000 bytes. The network card uses the same Windows history as **Battery & privacy**. No traffic record means usage is unknown.
 * There are 18 local action packs, including Bambu Studio, Fusion, Photoshop and two additional Codex and ChatGPT workspaces. [See the full controls](src/extensions/README.md). New packs and mappings are optional.
@@ -164,6 +172,20 @@ This release targets the MX Master 3S and MX Keys S over Bolt. Direct Bluetooth 
 
 The per-user settings file is %LOCALAPPDATA%\SideKey\settings.json. A previous version is kept beside it as settings.bak. Close SideKey before restoring a backup. If removing the app, clear Start at sign-in and save first, then exit via the tray. The installed program and its shortcut are independent of Options+. Keep your settings folder if you wish to reinstall. Changes applied directly to Windows persist until changed again.
 
+## Measure a running copy
+
+Start SideKey, let your devices connect, then close the window to the tray. From the source folder run the optional Rust observer for two minutes.
+
+```powershell
+cargo run --release --locked -j1 --example measure -- 120
+```
+
+The observer runs separately and exits after the requested time (1 to 1800 seconds). It reports private resident RAM, private committed memory, total working set and CPU as a percentage of one logical processor. It samples about every 50 milliseconds. Brief peaks between samples can be missed. One MB is 1,000,000 bytes.
+
+* Use the same mappings and device state for both builds. **Ready** means that SideKey reported all required hardware listeners online at that check. **Unconfirmed** includes profiles with no hardware assignments, sleeping devices and paused shortcuts. Readiness does not prove physical input delivery.
+* A tray observation returns exit code 2 if any private resident sample reaches 5 MB. Window measurements are labelled separately and have no idle budget. A restart or a change in window visibility invalidates the run. Exit code 1 means the observation failed.
+* The observer prints to the terminal. It never opens the receiver or reads your settings.
+
 ## Development and validation
 
 Run these in the SideKey folder. After the first build, the checks can use Cargo's local dependency cache.
@@ -172,6 +194,7 @@ Run these in the SideKey folder. After the first build, the checks can use Cargo
 cargo fmt --all -- --check
 cargo clippy --locked --offline --release --all-targets -j1 -- -D warnings
 cargo test --locked --offline --release -j1 -- --test-threads=1
+cargo test --locked --offline --release -j1 --example measure
 cargo build --locked --offline --release -j1
 ~~~
 

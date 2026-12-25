@@ -8,7 +8,7 @@ use windows_sys::Win32::System::{
 };
 
 #[derive(Default)]
-pub(super) struct Journal(VecDeque<Vec<u8>>);
+pub(super) struct Journal(VecDeque<Box<[u8]>>);
 impl Journal {
     pub fn record(&mut self, cfg: &Config) {
         let Ok(raw) = serde_json::to_vec(cfg) else {
@@ -20,10 +20,12 @@ impl Journal {
             self.clear();
             return;
         }
-        while self.0.len() >= 16 || self.0.iter().map(Vec::len).sum::<usize>() + raw.len() > MAX {
+        while self.0.len() >= 16
+            || self.0.iter().map(|item| item.len()).sum::<usize>() + raw.len() > MAX
+        {
             self.0.pop_front();
         }
-        self.0.push_back(raw);
+        self.0.push_back(raw.into_boxed_slice());
     }
     fn pop(&mut self) -> Option<Config> {
         serde_json::from_slice(&self.0.pop_back()?).ok()
@@ -88,6 +90,14 @@ impl Stats {
 }
 
 pub(super) fn conflict(cfg: &Config) -> Option<String> {
+    if let Some(source) = cfg.precision_source() {
+        return Some(format!(
+            "{source} sends Ctrl + Alt + P. Change this shortcut or disable precision hold."
+        ));
+    }
+    if !cfg.precision && cfg.check() {
+        return None;
+    }
     for (idx, p) in cfg.profiles.iter().enumerate() {
         let keys = profiles::keys(cfg, idx);
         if let Err(reason) = keyboard::check(&keys) {
@@ -128,7 +138,7 @@ pub(super) fn conflict(cfg: &Config) -> Option<String> {
                 .map(|((n, _), b)| (n.to_string(), b)),
         );
         for (name, b) in inputs {
-            if cfg.precision && b.action == CUSTOM && b.hotkey & 0x07ff == (0x0600 | VK_P) {
+            if cfg.precision && b.precision_shortcut() {
                 return Some(format!("{} • {name} sends Ctrl + Alt + P, reserved for precision hold. Change this shortcut or disable precision hold.",p.name()));
             }
             if let Some(chord) = b.chord() {
@@ -156,6 +166,9 @@ pub(super) fn conflict(cfg: &Config) -> Option<String> {
 }
 
 impl App {
+    pub(super) fn review_draft(&self) {
+        self.review.replace(conflict(&self.edit.borrow()));
+    }
     pub(super) fn can_undo(&self) -> bool {
         !self.journal.borrow().0.is_empty()
     }
@@ -198,6 +211,10 @@ impl App {
     }
     pub(super) unsafe fn studio_command(&self, id: u32) {
         match id{
+            REVIEW_CONFLICT=>{
+                let message=self.review.borrow().clone();
+                if let Some(message)=message {self.prompt(&message);}
+            }
             STUDIO_REFRESH=>{self.sample_stats(); self.read_insights();}
             TRAY_BATTERY=>{let mut cfg=self.edit.borrow_mut();cfg.tray_battery = !cfg.tray_battery;}
             GLOBAL_RING=>self.edit.borrow_mut().profiles[self.index.get()].ring=None,

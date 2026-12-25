@@ -13,7 +13,7 @@ impl Canvas<'_> {
         self.btn(ADD, "Add app", r(846, 13, 142, 34), 0);
         self.surface(r(24, 78, 566, 282), 14, ROW_BG, PANEL);
         self.text("Controls", 5, WHITE, r(44, 89, 220, 32), DT_LEFT);
-        let check = super::super::studio::conflict(&cfg);
+        let check = a.review.borrow();
         let ring = if profile.ring.is_some() {
             "Custom layout for this app"
         } else if a.index.get() == 0 {
@@ -69,12 +69,16 @@ impl Canvas<'_> {
         self.text(
             check
                 .as_deref()
+                .map(|reason| reason.split_once(". ").map_or(reason, |(first, _)| first))
                 .unwrap_or("Windows checks reserved shortcuts when you save."),
             0,
             FAINT,
             r(44, 409, 524, 23),
             DT_LEFT,
         );
+        if check.is_some() {
+            self.btn(REVIEW_CONFLICT, "View details", r(438, 381, 132, 27), 2);
+        }
         self.btn(
             RESTORE_EDIT,
             "Restore previous save",

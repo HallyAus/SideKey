@@ -25,12 +25,21 @@ pub const UI_ACTION: u32 = WM_APP + 49;
 pub const GUIDE_VISIBILITY: u32 = WM_APP + 77;
 const SUSPEND: u32 = WM_APP + 78;
 const RESUME: u32 = WM_APP + 79;
+pub const MICROPHONE_USED: u32 = WM_APP + 80;
+
+#[derive(Clone, Copy)]
+struct PressGuard {
+    button: usize,
+    focus: usize,
+}
+
 struct Runtime {
     window: usize,
     stopped: Arc<AtomicBool>,
     suspended: Arc<AtomicBool>,
-    pending: VecDeque<(Decision, usize, u32)>,
-    native: bool,
+    pending: VecDeque<(Decision, usize, u32, Option<PressGuard>)>,
+    tracking: bool,
+    focus: Option<usize>,
     timer: usize,
     guide: bool,
     config: Config,
@@ -40,14 +49,14 @@ struct Runtime {
 }
 impl Runtime {
     fn pending_changed(&mut self) {
-        self.native = self.router.native_pending()
+        self.tracking = self.router.tracks_pointer()
             || self
                 .pending
                 .iter()
-                .any(|(d, _, _)| matches!(d, Decision::Click(..)));
+                .any(|(d, _, _, f)| f.is_some() || matches!(d, Decision::Click(..)));
     }
     fn pointer_change(&mut self, msg: u32, data: u32, pos: (i32, i32)) {
-        if !self.native {
+        if !self.tracking {
             return;
         }
         let position = (msg == WM_MOUSEMOVE).then_some(pos);
@@ -55,9 +64,23 @@ impl Runtime {
             Some(Event::Down(i)) => Some(i),
             _ => None,
         };
+        let button_down = matches!(
+            msg,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_XBUTTONDOWN | WM_MBUTTONDOWN
+        );
         let count = self.pending.len();
-        self.pending.retain(|(d, _, _)| d.valid_at(position));
-        if self.router.pointer_change(position, keep) || self.pending.len() != count {
+        self.pending.retain(|(d, _, _, guard)| match *d {
+            Decision::Click(i, _) if keep == Some(i) => d.valid_at(Some(pos)),
+            Decision::Send(..) if button_down => guard.is_none_or(|g| keep == Some(g.button)),
+            _ => d.valid_at(position),
+        });
+        if self.router.pointer_change(position, keep, button_down) || self.pending.len() != count {
+            self.sync_timer();
+        }
+    }
+    fn verify_focus(&mut self, current: Option<usize>) {
+        if self.focus.is_some() && self.focus != current {
+            self.router.cancel();
             self.sync_timer();
         }
     }
@@ -138,6 +161,19 @@ unsafe extern "system" fn changed(
 ) {
     foreground(GetForegroundWindow())
 }
+// Only compare focused window handles during a timed press. No key stream,
+// control contents or window titles are needed.
+fn focused_control(target: usize) -> Option<usize> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: query the foreground thread into our sized local buffer.
+    (target != 0
+        && unsafe { GetGUIThreadInfo(0, &mut info) } != 0
+        && info.hwndActive as usize == target)
+        .then_some(info.hwndFocus as usize)
+}
 unsafe fn modifier_down() -> bool {
     [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
         .into_iter()
@@ -212,10 +248,19 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
         } else {
             focus
         };
+        if !wheel && r.focus.is_some() {
+            r.verify_focus(focused_control(target));
+        }
         let buttons = if target == 0 {
             Buttons::default()
         } else {
             r.current
+        };
+        let guard = match event {
+            Event::Down(button) | Event::Up(button) => {
+                r.focus.map(|focus| PressGuard { button, focus })
+            }
+            _ => None,
         };
         let decision = r
             .router
@@ -224,7 +269,7 @@ unsafe extern "system" fn mouse(code: i32, msg: usize, ptr: isize) -> isize {
             r.sync_timer();
         }
         if !matches!(decision, Decision::Pass | Decision::Consume) {
-            if !r.queue(decision, target) {
+            if !r.queue(decision, target, guard) {
                 blocked = Some(r.window);
                 if wheel {
                     return Decision::Pass;
@@ -348,7 +393,8 @@ impl Hooks {
                         window,
                         stopped: quit.clone(),
                         suspended: sleeping.clone(),
-                        native: false,
+                        tracking: false,
+                        focus: None,
                         pending: VecDeque::with_capacity(64),
                         timer: 0,
                         guide: false,
@@ -390,14 +436,16 @@ impl Hooks {
                             let action = ACTIVE.with(|s| {
                                 s.borrow_mut().as_mut().and_then(|r| {
                                     let item = r.pending.pop_front()?;
-                                    if matches!(item.0, Decision::Click(..)) {
+                                    if item.3.is_some() || matches!(item.0, Decision::Click(..)) {
                                         r.pending_changed();
                                     }
                                     Some(item)
                                 })
                             });
-                            if let Some((decision, target, time)) = action {
+                            if let Some((decision, target, time, guard)) = action {
                                 if GetTickCount().wrapping_sub(time) < ACTION_LIMIT_MS
+                                    && guard
+                                        .is_none_or(|g| focused_control(target) == Some(g.focus))
                                     && !dispatch::deliver(
                                         window as HWND,
                                         decision,
@@ -460,7 +508,8 @@ mod tests {
             window: 1,
             stopped: Arc::new(AtomicBool::new(false)),
             suspended: Arc::new(AtomicBool::new(false)),
-            native: false,
+            tracking: false,
+            focus: None,
             pending: VecDeque::new(),
             timer: 0,
             guide: false,
@@ -468,6 +517,116 @@ mod tests {
             target: 0,
             current: Buttons::default(),
             router: Router::default(),
+        }
+    }
+    #[test]
+    fn regression_same_click_survives_queue_but_movement_or_another_button_cancels_it() {
+        for (msg, pos, keep) in [
+            (WM_MBUTTONDOWN, (0, 0), true),
+            (WM_MBUTTONDOWN, (9, 0), false),
+            (WM_LBUTTONDOWN, (0, 0), false),
+            (WM_MOUSEWHEEL, (0, 0), false),
+        ] {
+            let mut rt = runtime(Config::default());
+            rt.router.hold[2] = Binding::preset(5);
+            rt.router.event(Event::Down(2), &rt.current, (0, 0), 2, 0);
+            let click = rt.router.event(Event::Up(2), &rt.current, (0, 0), 2, 10);
+            assert_eq!(click, Decision::Click(2, (0, 0)));
+            rt.pending.push_back((click, 2, 10, None));
+            rt.pending_changed();
+            rt.pointer_change(msg, 0, pos);
+            assert_eq!(!rt.pending.is_empty(), keep);
+        }
+    }
+    #[test]
+    fn delayed_mouse_actions_require_the_same_focused_control() {
+        for focus in [None, Some(11), Some(12)] {
+            let mut rt = runtime(Config::default());
+            rt.focus = Some(11);
+            rt.current[0] = Binding::preset(14);
+            rt.router.double[0] = Binding::preset(5);
+            rt.router.event(Event::Down(0), &rt.current, (0, 0), 2, 0);
+            rt.router.event(Event::Up(0), &rt.current, (0, 0), 2, 10);
+            rt.verify_focus(focus);
+            let expected = if focus == Some(11) {
+                Decision::Send(Binding::preset(14), 1)
+            } else {
+                Decision::Consume
+            };
+            assert_eq!(rt.router.tick(0, 310, (0, 0), 2, false), expected);
+        }
+    }
+    #[test]
+    fn regression_delayed_shortcuts_cancel_on_an_unrelated_press() {
+        for (msg, data, keep) in [
+            (WM_LBUTTONDOWN, 0, false),
+            (WM_RBUTTONDOWN, 0, false),
+            (WM_MBUTTONDOWN, 0, false),
+            (WM_XBUTTONDOWN, 0x20000, false),
+            (WM_XBUTTONDOWN, 0x10000, true),
+            (WM_MOUSEMOVE, 0, true),
+            (WM_MOUSEWHEEL, 0, true),
+            (WM_MOUSEHWHEEL, 0, true),
+        ] {
+            let mut rt = runtime(Config::default());
+            rt.current[0] = Binding::preset(14);
+            rt.router.double[0] = Binding::preset(5);
+            rt.router.event(Event::Down(0), &rt.current, (0, 0), 2, 0);
+            rt.router.event(Event::Up(0), &rt.current, (0, 0), 2, 10);
+            rt.pending_changed();
+            rt.pointer_change(msg, data, (0, 0));
+            if msg == WM_XBUTTONDOWN && keep {
+                rt.router.event(Event::Down(0), &rt.current, (0, 0), 2, 120);
+                assert_eq!(
+                    rt.router.event(Event::Up(0), &rt.current, (0, 0), 2, 140),
+                    Decision::Send(Binding::preset(5), 1)
+                );
+            }
+            let expected = if matches!(msg, WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+                Decision::Send(Binding::preset(14), 1)
+            } else {
+                Decision::Consume
+            };
+            assert_eq!(rt.router.tick(0, 310, (0, 0), 2, false), expected);
+        }
+    }
+    #[test]
+    fn a_completed_guarded_press_survives_a_repeat_or_a_wheel_but_not_another_button() {
+        for (msg, data, keep) in [
+            (WM_XBUTTONDOWN, 0x10000, true),
+            (WM_XBUTTONDOWN, 0x20000, false),
+            (WM_LBUTTONDOWN, 0, false),
+            (WM_MOUSEWHEEL, 0, true),
+            (WM_MOUSEHWHEEL, 0, true),
+        ] {
+            let mut rt = runtime(Config::default());
+            rt.pending.push_back((
+                Decision::Send(Binding::preset(5), 1),
+                2,
+                20,
+                Some(PressGuard {
+                    button: 0,
+                    focus: 11,
+                }),
+            ));
+            rt.pending_changed();
+            rt.pointer_change(msg, data, (0, 0));
+            assert_eq!(rt.pending.len(), usize::from(keep));
+        }
+    }
+    #[test]
+    fn free_spinning_wheels_do_not_suppress_mapped_holds() {
+        for msg in [WM_MOUSEWHEEL, WM_MOUSEHWHEEL] {
+            let mut rt = runtime(Config::default());
+            rt.current[0] = Binding::preset(5);
+            rt.router.hold[0] = Binding::preset(6);
+            rt.router.event(Event::Down(0), &rt.current, (0, 0), 2, 0);
+            rt.pending_changed();
+            rt.pointer_change(msg, 0, (0, 0));
+            assert_eq!(
+                rt.router.tick(0, HOLD_MS, (0, 0), 2, true),
+                Decision::Send(Binding::preset(6), 1)
+            );
         }
     }
     #[test]
@@ -485,10 +644,11 @@ mod tests {
             for e in [Event::Down(2), Event::Up(2)] {
                 rt.router.event(e, &rt.current, (0, 0), 2, 0);
             }
-            rt.pending.push_back((Decision::Click(2, (0, 0)), 2, 0));
+            rt.pending
+                .push_back((Decision::Click(2, (0, 0)), 2, 0, None));
             rt.pending_changed();
             rt.pointer_change(msg, data, pos);
-            assert!(!rt.native && rt.pending.is_empty() && !rt.router.timed());
+            assert!(!rt.tracking && rt.pending.is_empty() && !rt.router.timed());
             assert_eq!(rt.router.tick(2, 301, (0, 0), 2, false), Decision::Consume);
         }
         let mut rt = runtime(Config::default());

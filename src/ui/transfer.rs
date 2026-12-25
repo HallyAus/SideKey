@@ -105,6 +105,17 @@ impl App {
         }
         self.invalidate()
     }
+    // A transfer finishes after command() has returned. Save the actual
+    // draft at acceptance, including any edits made while the file loaded.
+    pub(super) unsafe fn accept_profile(&self, mut new: Config) {
+        new.retain_local(&self.edit.borrow());
+        if new != *self.edit.borrow() {
+            let previous = self.edit.replace(new);
+            self.journal.borrow_mut().record(&previous);
+        }
+        self.refresh(0);
+        self.page(HOME);
+    }
     pub(super) unsafe fn transfer_done(&self) {
         self.board.busy.set(false);
         self.status.set("");
@@ -122,11 +133,7 @@ impl App {
             Some(Ok(Finished::ListUnavailable))=>self.prompt("Saved to the local OneDrive folder. The recent list is unavailable. Refresh the list after OneDrive syncs."),
             Some(Ok(Finished::Profile(cfg)))=>{
                 if self.page.get()==SHARING&&msg(self.h,&format!("Load {} profiles into the editor? This replaces unsaved edits. Only load your own trusted profiles. Review actions before saving. Sign-in preferences will stay unchanged.",cfg.profiles.len()),MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES{
-                    let mut new=*cfg;
-                    new.retain_local(&self.edit.borrow());
-                    self.edit.replace(new);
-                    self.refresh(0);
-                    self.page(HOME);
+                    self.accept_profile(*cfg);
                 }
             }
             Some(Ok(Finished::Text(s)))=>{

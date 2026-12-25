@@ -265,7 +265,7 @@ mod tests {
             receiver_present: false,
             mappings: DEFAULTS.map(str::to_owned),
             gesture: "Unknown".into(),
-            detail: String::new(),
+            import_hint: "Review before saving.",
         }
     }
 

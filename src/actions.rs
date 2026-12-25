@@ -104,6 +104,28 @@ impl Default for Actions {
 }
 
 impl crate::model::Config {
+    // Precision hold is a local preference. Report a conflict in Studio
+    // before saving without making an existing profile unreadable.
+    pub fn precision_source(&self) -> Option<String> {
+        if !self.precision {
+            return None;
+        }
+        for p in &self.profiles {
+            if p.exe.is_some() && p.ring.is_none() {
+                continue;
+            }
+            let ring = p.ring.as_ref().unwrap_or(&self.actions.ring);
+            if let Some(i) = ring.iter().position(|b| b.precision_shortcut()) {
+                return Some(format!("{} • Actions Ring • {}", p.name(), CAPTIONS[i]));
+            }
+        }
+        for (i, r) in self.actions.routines.iter().enumerate() {
+            if let Some(n) = r.steps.iter().position(|s| s.binding.precision_shortcut()) {
+                return Some(format!("{} • Step {}", self.actions.name(i), n + 1));
+            }
+        }
+        None
+    }
     pub fn rings_valid(&self) -> bool {
         self.profiles.iter().enumerate().all(|(i, profile)| {
             profile.ring.is_none_or(|buttons| {
@@ -243,7 +265,7 @@ impl Actions {
         if b.action == 0 {
             return "Unassigned".into();
         }
-        if b.action == CUSTOM && terminal(b) {
+        if b.action == CUSTOM && b.valid(3) {
             return chord_label(b);
         }
         ACTIONS

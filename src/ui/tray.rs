@@ -80,10 +80,10 @@ impl App {
     pub(super) unsafe fn tray_badge(&self, n: &mut NOTIFYICONDATAW) -> HICON {
         n.uFlags |= NIF_ICON;
         n.hIcon = self.icon;
-        if !self.saved.borrow().tray_battery || self.cached.get() {
+        if !self.saved.borrow().tray_battery {
             return null_mut();
         }
-        let Some(level) = self.batteries.get().into_iter().flatten().min() else {
+        let Some(level) = self.live_levels().into_iter().flatten().min() else {
             return null_mut();
         };
         let icon = badge(level);
@@ -94,7 +94,11 @@ impl App {
     }
     pub(super) fn fill_tip(&self, n: &mut NOTIFYICONDATAW) {
         let text = tip_text(
-            self.tray_state(),
+            if self.link.get() == battery::Link::Busy {
+                "Receiver busy • last check"
+            } else {
+                self.tray_state()
+            },
             self.batteries.get(),
             self.battery_time.get(),
         );

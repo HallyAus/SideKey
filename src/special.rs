@@ -6,6 +6,8 @@
 
 mod controls;
 mod events;
+mod owner;
+pub(crate) use owner::check_owner;
 mod recovery;
 #[cfg(test)]
 mod verify;
@@ -18,7 +20,6 @@ use crate::{
 use controls::{Assignments, Lease};
 use serde::{Deserialize, Serialize};
 use std::{
-    mem::size_of,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc,
@@ -28,7 +29,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{Diagnostics::ToolHelp::*, Threading::GetCurrentProcessId},
+    System::Threading::GetCurrentProcessId,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -80,62 +81,6 @@ impl Special {
     pub fn active(&self) -> bool {
         self.thumb.action != 0 || self.top.action != 0 || self.keys.iter().any(|b| b.action != 0)
     }
-}
-
-fn conflicting(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "logioptionsplus_agent.exe"
-            | "logioptionsplus.exe"
-            | "logioptionsplus_appbroker.exe"
-            | "logioptions.exe"
-            | "logioptionsmgr.exe"
-            | "logioptionsmanager.exe"
-            | "logioptionsui.exe"
-            | "logioptionsservice.exe"
-            | "lghub_agent.exe"
-            | "setpoint.exe"
-            | "openlogi.exe"
-    )
-}
-
-// Inspect just the image names. Never stop, suspend, or change the vendor software.
-pub(crate) fn check_owner() -> Result<(), String> {
-    const UNKNOWN: &str = "Windows could not check for competing button software.";
-    // SAFETY: PROCESSENTRY32W is sized for the W APIs. Only the snapshot owns a handle.
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(UNKNOWN.into());
-        }
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as _,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(snapshot, &mut entry);
-        let mut running = false;
-        while ok != 0 {
-            let n = entry
-                .szExeFile
-                .iter()
-                .position(|&ch| ch == 0)
-                .unwrap_or(entry.szExeFile.len());
-            if conflicting(&String::from_utf16_lossy(&entry.szExeFile[..n])) {
-                running = true;
-                break;
-            }
-            ok = Process32NextW(snapshot, &mut entry);
-        }
-        let complete = GetLastError() == ERROR_NO_MORE_FILES;
-        CloseHandle(snapshot);
-        if running {
-            return Err("Quit Options+ or other Logitech button software before assigning these hardware controls.".into());
-        }
-        if !complete {
-            return Err(UNKNOWN.into());
-        }
-    }
-    Ok(())
 }
 
 fn target() -> usize {
@@ -475,8 +420,5 @@ mod tests {
             serde_json::from_str::<Special>(&serde_json::to_string(&cfg).unwrap()).unwrap(),
             cfg
         );
-        assert!(conflicting("LogiOptionsPlus_Agent.EXE"));
-        assert!(conflicting("logioptionsplus.exe"));
-        assert!(!conflicting("someapp.exe"));
     }
 }

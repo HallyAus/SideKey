@@ -21,7 +21,7 @@ use windows_sys::{
 pub struct DeviceInfo {
     pub device_name: String,
     pub receiver_present: bool,
-    pub detail: String,
+    pub import_hint: &'static str,
     /// Saved desktop actions in Back, Forward, Middle, Wheel left, Wheel right order.
     pub mappings: [String; 5],
     pub gesture: String,
@@ -367,16 +367,6 @@ impl Profile {
     }
 
     fn describe(self, receiver_present: bool) -> DeviceInfo {
-        let receiver = if receiver_present {
-            "Bolt receiver detected"
-        } else {
-            "Bolt receiver not detected"
-        };
-        let summary = if self.mouse {
-            "MX Master 3S profile"
-        } else {
-            "No matching mouse profile"
-        };
         let wheel = match (self.scroll, self.reversed) {
             (Some(true), Some(false)) => ["Scroll left", "Scroll right"],
             (Some(true), Some(true)) => ["Scroll right", "Scroll left"],
@@ -391,7 +381,11 @@ impl Profile {
             }
             .into(),
             receiver_present,
-            detail: format!("{receiver} • {summary}"),
+            import_hint: if self.mouse || self.keys {
+                "Review before saving."
+            } else {
+                "No saved Options+ profile found."
+            },
             mappings: [
                 self.actions[0].unwrap_or("Unknown"),
                 self.actions[1].unwrap_or("Unknown"),
@@ -543,7 +537,8 @@ mod tests {
         assert_eq!(info.device_name, "Windows mouse");
         assert!(info.receiver_present);
         assert_eq!(info.mappings, ["Unknown"; 5]);
-        assert!(info.detail.chars().count() <= 60);
+        assert_eq!(info.import_hint, "No saved Options+ profile found.");
+        assert!(info.import_hint.chars().count() <= 60);
     }
 
     #[test]
@@ -576,7 +571,8 @@ mod tests {
         assert_eq!(&info.mappings[3..], ["Scroll right", "Scroll left"]);
         assert!(!format!("{info:?}").contains("Private title"));
         assert!(!info.receiver_present);
-        assert!(info.detail.chars().count() <= 60);
+        assert_eq!(info.import_hint, "Review before saving.");
+        assert!(info.import_hint.chars().count() <= 60);
     }
 
     #[test]

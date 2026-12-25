@@ -29,14 +29,15 @@ impl Canvas<'_> {
                 if p > 0 {
                     self.round(r(3, 10, (26 * i32::from(p) / 100).clamp(1, 26), 9), 2, ink);
                 }
-                if a.cached.get() {
+                if a.link.get() == battery::Link::Busy {
                     format!("Last {p}%")
                 } else {
                     format!("{p}%")
                 }
             }
             None if a.reading.get() => "Checking…".into(),
-            None if a.battery_time.get().is_some() => "No data".into(),
+            None if a.link.get() == battery::Link::Busy => "Busy".into(),
+            None if a.battery_time.get().is_some() => "No reading".into(),
             None => "Pending".into(),
         };
         self.text(&text, 2, ink, r(43, 0, 86, 28), DT_LEFT);
@@ -81,7 +82,7 @@ impl Canvas<'_> {
         let bg = if hot { rgb(0x19333d) } else { ROW_BG };
         self.surface(card, 15, bg, if hot { MINT } else { MID });
         self.text(name, 5, WHITE, r(20, 10, width - 168, 32), DT_LEFT);
-        let compact = a.batteries.get()[i].is_some() && !a.cached.get();
+        let compact = a.batteries.get()[i].is_some() && a.link.get() != battery::Link::Busy;
         self.battery(i, x + width - if compact { 103 } else { 142 }, 134);
 
         let xc = x + width / 2;
@@ -188,6 +189,9 @@ impl Canvas<'_> {
         self.device_card(0, 24, 340, mouse);
         self.device_card(1, 380, 608, keys);
 
+        // At 100% the hinted Segoe UI font needs two extra pixels for
+        // "Battery & privacy". Keep the label and icon on the same inset.
+        let inset = if a.dpi.get() <= 96 { 10 } else { 14 };
         for (i, (id, title)) in [
             (ACTIONS_EDITOR, "Ring & actions"),
             (PRESENT, "Spotlight"),
@@ -202,7 +206,13 @@ impl Canvas<'_> {
             let x = 24 + i as i32 * 163;
             let hot = a.hover.get() == id;
             self.tile(id, r(x, 406, 149, 81), 11, false);
-            self.glyph(id, x + 14, 419, MINT, if hot { SELECTED } else { ROW_BG });
+            self.glyph(
+                id,
+                x + inset,
+                419,
+                MINT,
+                if hot { SELECTED } else { ROW_BG },
+            );
             self.stroke(
                 &[(x + 125, 425), (x + 130, 430), (x + 125, 435)],
                 if hot { MINT } else { FAINT },
@@ -212,7 +222,7 @@ impl Canvas<'_> {
                 title,
                 2,
                 if hot { MINT } else { WHITE },
-                r(x + 14, 449, 129, 27),
+                r(x + inset, 449, 143 - inset, 27),
                 DT_LEFT,
             );
         }

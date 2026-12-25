@@ -1,6 +1,6 @@
 [package]
 name = "sidekey"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 description = "Native Windows shortcuts and device controls for the MX Master 3S and MX Keys S over Bolt"
 repository = "https://github.com/HallyAus/SideKey"

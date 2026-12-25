@@ -25,7 +25,7 @@ impl Canvas<'_> {
         self.text(name, 2, WHITE, r(51, 11, 224, 25), DT_LEFT);
         let label = level
             .map(|v| {
-                if a.cached.get() {
+                if a.link.get() == battery::Link::Busy {
                     format!("Last {v}%")
                 } else {
                     format!("{v}%")
@@ -55,7 +55,11 @@ impl Canvas<'_> {
         } else if failed {
             "History file unavailable".into()
         } else if let Some(t) = trend {
-            if level.is_some() && t.days_left.is_some() && t.drain_per_day.is_some() {
+            if level.is_some()
+                && a.link.get() != battery::Link::Busy
+                && t.days_left.is_some()
+                && t.drain_per_day.is_some()
+            {
                 let days = t.days_left.unwrap_or_default();
                 if days < 1. {
                     "Under a day left".into()

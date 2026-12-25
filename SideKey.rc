@@ -1,8 +1,8 @@
 1 ICON "SideKey.ico"
 1 24 "SideKey.manifest"
 1 VERSIONINFO
-FILEVERSION 3,0,0,0
-PRODUCTVERSION 3,0,0,0
+FILEVERSION 3,0,1,0
+PRODUCTVERSION 3,0,1,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
         BEGIN
             VALUE "ProductName", "SideKey\0"
             VALUE "FileDescription", "SideKey\0"
-            VALUE "ProductVersion", "3.0.0.0\0"
-            VALUE "FileVersion", "3.0.0.0\0"
+            VALUE "ProductVersion", "3.0.1.0\0"
+            VALUE "FileVersion", "3.0.1.0\0"
             VALUE "OriginalFilename", "SideKey.exe\0"
             VALUE "InternalName", "SideKey\0"
         END

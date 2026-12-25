@@ -1,4 +1,63 @@
 use super::*;
+
+#[test]
+fn reserved_precision_shortcuts_in_rings_and_shared_routines() {
+    let mut cfg = crate::model::Config::default();
+    let i = cfg.add_app(r"C:\Examples\Edit.exe".into()).unwrap();
+    let p = Binding {
+        action: CUSTOM,
+        hotkey: 0x0600 | VK_P,
+    };
+    let original = cfg.actions.ring;
+    cfg.actions.ring[0] = p;
+    assert_eq!(cfg.precision_source(), None);
+    cfg.precision = true;
+    assert!(cfg.precision_source().unwrap().contains("Top"));
+    cfg.actions.ring = original;
+    let mut ring = original;
+    ring[2] = p;
+    cfg.profiles[i].ring = Some(ring);
+    assert!(cfg.precision_source().unwrap().contains("Right"));
+    cfg.profiles[i].ring = None;
+    cfg.actions.routines[1].steps[3].binding = p;
+    assert!(cfg.precision_source().unwrap().contains("Step 4"));
+    cfg.actions.routines[1].steps[3].binding.hotkey |= 0x0100;
+    assert!(cfg.precision_source().is_none());
+}
+
+#[test]
+fn regression_ring_is_checked_only_against_the_app_where_it_runs() {
+    let mut cfg = crate::model::Config::default();
+    let i = cfg.add_app(r"C:\Examples\Edit.exe".into()).unwrap();
+    cfg.profiles[i].ring = Some(cfg.actions.ring);
+    cfg.actions.ring[0] = Binding::preset(33);
+    let mut keys = cfg.keyboard;
+    keys[15] = Binding::preset(5);
+    cfg.profiles[i].keys = Some(keys);
+    assert!(cfg.check());
+    cfg.actions.routines[0].steps[0].binding = Binding::preset(33);
+    assert!(!cfg.check(), "shared routines still run in this app");
+    cfg.actions.routines[0].steps[0] = Step::default();
+    cfg.profiles[i].ring = None;
+    assert!(!cfg.check());
+}
+
+#[test]
+fn regression_mouse_labels_are_independent_of_routine_restrictions() {
+    let actions = Actions::default();
+    for (hotkey, label, allowed) in [
+        (VK_F5, "F5", false),
+        (0x100 | VK_F2, "Shift+F2", false),
+        (0x200 | VK_C, "Ctrl+C", true),
+    ] {
+        let b = Binding {
+            action: CUSTOM,
+            hotkey,
+        };
+        assert_eq!(actions.title(b), label);
+        assert_eq!(terminal(b), allowed);
+    }
+}
 #[test]
 fn app_rings_override_independently_and_inherit_shared_routines() {
     let mut cfg = crate::model::Config::default();

@@ -17,6 +17,7 @@ pub const CUSTOM: u8 = 1;
 pub const GESTURE: u8 = 2;
 pub const RING: u8 = 42;
 pub const SPOTLIGHT: u8 = 49;
+pub const MICROPHONE: u8 = 53;
 pub const OPEN_CODEX: u8 = 65;
 pub const OPEN_CHATGPT: u8 = 66;
 pub const GUIDE: u8 = 67;
@@ -103,7 +104,7 @@ pub const ACTIONS: &[(&str, &str, u8, u16)] = &[
     ("Task Manager", "Ctrl + Shift + Esc", CTRL | SH, VK_ESCAPE),
     ("Start slideshow", "F5", 0, VK_F5),
     ("End slideshow", "Esc", 0, VK_ESCAPE),
-    ("Open Codex", "New local chat or web", 0, 0),
+    ("Open Codex", "New chat or web", 0, 0),
     ("Open ChatGPT", "ChatGPT home", 0, 0),
     ("Shortcut guide", "While held", 0, 0),
 ];
@@ -132,6 +133,9 @@ impl Binding {
             && vk < 255
             && !matches!(vk,1..=6|VK_SHIFT|VK_CONTROL|VK_MENU|VK_LWIN|VK_RWIN|0xa0..=0xa5)
             && self.hotkey >> 8 <= 15
+    }
+    pub fn precision_shortcut(self) -> bool {
+        self.action == CUSTOM && self.hotkey & 0x07ff == (0x0600 | VK_P)
     }
     pub fn ui_action(self) -> bool {
         (RING..=SPOTLIGHT + 2).contains(&self.action)
@@ -341,6 +345,7 @@ impl Config {
     }
     pub fn same_input_settings(&self, next: &Self) -> bool {
         let mut copy = self.clone();
+        copy.start = next.start;
         copy.notifications = next.notifications;
         copy.alerts = next.alerts;
         copy.indicators = next.indicators;
@@ -436,7 +441,9 @@ impl Config {
                     .as_ref()
                     .is_none_or(|g| i != 0 && g.iter().all(|b| b.valid(3)))
                     && p.keys.as_ref().is_none_or(|k| {
-                        i != 0 && crate::keyboard::valid(k) && self.actions.compatible(k)
+                        i != 0
+                            && crate::keyboard::valid(k)
+                            && (p.ring.is_some() || self.actions.compatible(k))
                     })
                     && SCROLL_SPEEDS.contains(&p.scroll.speed)
                     && p.double.iter().all(|b| b.valid(3))
@@ -617,26 +624,32 @@ impl Decision {
     }
 }
 impl Router {
-    pub fn native_pending(&self) -> bool {
+    pub fn tracks_pointer(&self) -> bool {
         (0..3).any(|i| {
-            self.held[i].is_some_and(|h| h.single.action == 0 && h.target != 0 && !h.fired)
-                || self.waiting[i].is_some_and(|tap| matches!(tap.action, Decision::Click(..)))
+            self.held[i].is_some_and(|h| {
+                (h.single.action == 0 || self.hold[i].action != 0) && h.target != 0 && !h.fired
+            }) || self.waiting[i].is_some()
         })
     }
-    pub fn pointer_change(&mut self, position: Option<(i32, i32)>, keep: Option<usize>) -> bool {
+    pub fn pointer_change(
+        &mut self,
+        position: Option<(i32, i32)>,
+        keep: Option<usize>,
+        button_down: bool,
+    ) -> bool {
         let mut changed = false;
         for i in 0..3 {
             if keep == Some(i) {
                 continue;
             }
-            if self.waiting[i].is_some_and(|tap| !tap.action.valid_at(position)) {
+            if self.waiting[i].is_some_and(|tap| button_down || !tap.action.valid_at(position)) {
                 self.waiting[i] = None;
                 changed = true;
             }
             if let Some(h) = self.held[i].as_mut() {
                 if !h.fired
                     && h.target != 0
-                    && h.single.action == 0
+                    && (h.single.action == 0 || (button_down && self.hold[i].action != 0))
                     && position.is_none_or(|p| h.moved(p))
                 {
                     h.target = 0;
@@ -813,9 +826,7 @@ impl Router {
                     return Pass;
                 }
                 // Preserve high resolution packets, including sub-unit fractions.
-                if self.vertical_remainder.signum() != delta.signum() {
-                    self.vertical_remainder = 0;
-                }
+                // Carry signed fractions across reversals so equal travel cancels.
                 let scaled = delta * i32::from(self.scroll.speed) + self.vertical_remainder;
                 self.vertical_remainder = scaled % 100;
                 let amount = scaled / 100;
@@ -1087,6 +1098,37 @@ mod tests {
             r.tick(1, 300, (0, 0), 10, false),
             Decision::Click(1, (0, 0))
         );
+    }
+
+    #[test]
+    fn regression_preference_changes_do_not_restart_device_input() {
+        let cfg = Config::default();
+        let mut next = cfg.clone();
+        next.start = !cfg.start;
+        assert!(cfg.same_input_settings(&next));
+        next.profiles[0].buttons[1] = Binding::preset(5);
+        assert!(!cfg.same_input_settings(&next));
+    }
+
+    #[test]
+    fn regression_balanced_precision_wheel_packets_do_not_drift() {
+        for reverse in [false, true] {
+            let mut r = Router {
+                scroll: Scroll { speed: 50, reverse },
+                ..Default::default()
+            };
+            let mut result = 0;
+            for _ in 0..30 {
+                for d in [2, -1, 2, -3] {
+                    match r.event(Event::Vertical(d), &Buttons::default(), (0, 0), 2, 0) {
+                        Decision::Scroll(amount) => result += amount,
+                        Decision::Consume => {}
+                        decision => panic!("unexpected {decision:?}"),
+                    }
+                }
+            }
+            assert_eq!(result, 0);
+        }
     }
 
     #[test]

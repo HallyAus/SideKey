@@ -38,6 +38,7 @@ const TRAY_BATTERY: u32 = 243;
 const GLOBAL_RING: u32 = 244;
 const STUDIO_REFRESH: u32 = 245;
 const GUIDE_PREVIEW: u32 = 246;
+const REVIEW_CONFLICT: u32 = 247;
 const PRESSES: u32 = 250;
 const SAMPLE: usize = 124;
 const GUIDE_TIMEOUT: usize = 125;
@@ -132,6 +133,7 @@ unsafe fn msg(h: HWND, s: &str, style: u32) -> i32 {
 type HardwareViews = [Vec<(String, String)>; 2];
 struct App {
     journal: RefCell<studio::Journal>,
+    review: RefCell<Option<String>>,
     stats: Cell<studio::Stats>,
     guide: Cell<HWND>,
     insights: insights::Insights,
@@ -143,6 +145,7 @@ struct App {
     board: transfer::Board,
     hardware: std::sync::Arc<std::sync::Mutex<features::Devices>>,
     queued: Cell<bool>,
+    recheck_when_done: Cell<bool>,
     resume_pending: Cell<bool>,
     options_available: Cell<bool>,
     writing: Cell<bool>,
@@ -176,6 +179,8 @@ struct App {
     wheel: Cell<usize>,
     custom: Cell<bool>,
     query: RefCell<String>,
+    #[cfg(test)]
+    clipped: RefCell<Vec<String>>,
     targets: RefCell<Vec<(u32, RECT)>>,
     hover: Cell<u32>,
     pressed: Cell<u32>,
@@ -183,8 +188,8 @@ struct App {
     pending: Cell<Option<pointer::Pointer>>,
     batteries: Cell<[Option<u8>; 2]>,
     battery_time: Cell<Option<SYSTEMTIME>>,
-    last_recheck: Cell<Option<std::time::Instant>>,
-    cached: Cell<bool>,
+    last_recheck: Cell<[Option<std::time::Instant>; 2]>,
+    link: Cell<battery::Link>,
     reading: Cell<bool>,
     start_ok: Cell<bool>,
 }
@@ -451,6 +456,7 @@ impl App {
         self.page.set(p);
         KillTimer(self.h, SAMPLE);
         if p == STUDIO {
+            self.review_draft();
             self.start_stats();
             if self.insights.traffic.lock().is_ok_and(|u| u.is_none()) {
                 self.read_insights();
@@ -534,7 +540,11 @@ impl App {
     unsafe fn clear_hook_posts(&self) {
         // Stop old posts from invoking an action after a configuration swap.
         let mut msg = MSG::default();
-        for id in [input::UI_ACTION, input::GUIDE_VISIBILITY] {
+        for id in [
+            input::UI_ACTION,
+            input::GUIDE_VISIBILITY,
+            input::MICROPHONE_USED,
+        ] {
             while PeekMessageW(&mut msg, self.h, id, id, PM_REMOVE) != 0 {}
         }
         self.hide_guide();
@@ -593,6 +603,10 @@ impl App {
         self.invalidate()
     }
     unsafe fn commit(&self) -> bool {
+        // Repeated Ctrl+S must not replace the last real backup with itself.
+        if !self.dirty() && self.source.borrow().is_some() {
+            return true;
+        }
         if self.holding_dpi() {
             self.prompt("Release Ctrl + Alt + P and wait for your DPI to return before saving.");
             return false;
@@ -636,7 +650,9 @@ impl App {
         }
         if cfg.start != prior {
             if let Err(e) = startup::set(cfg.start) {
-                self.apply();
+                if !local_only {
+                    self.apply();
+                }
                 self.prompt(&e);
                 return false;
             }
@@ -734,6 +750,7 @@ impl App {
                 | OPEN
                 | REFRESH
                 | STUDIO_REFRESH
+                | REVIEW_CONFLICT
                 | PREVIEW_LOCK..=223
         );
         let before = keep.then(|| self.edit.borrow().clone());
@@ -741,8 +758,17 @@ impl App {
         if let Some(old) = before {
             if old != *self.edit.borrow() {
                 self.journal.borrow_mut().record(&old);
+                if self.page.get() == STUDIO {
+                    self.review_draft();
+                }
+                if self.status.get() == "Saved" {
+                    self.status.set("");
+                }
                 self.invalidate();
             }
+        }
+        if self.page.get() == STUDIO && matches!(id, UNDO_EDIT | REVERT) {
+            self.review_draft();
         }
         if id == REVERT {
             self.journal.borrow_mut().clear();
@@ -764,7 +790,7 @@ impl App {
             STUDIO | PRESSES => self.page(id),
             251..=257 | RESET if page == PRESSES => self.press_command(id),
             UNDO_EDIT => self.undo(),
-            RESTORE_EDIT..=GUIDE_PREVIEW if page == STUDIO => self.studio_command(id),
+            RESTORE_EDIT..=REVIEW_CONFLICT if page == STUDIO => self.studio_command(id),
             LOCK_CAPS..=notices::LAST_SETTING if page == ALERTS => self.alert_choice(id),
             SEND_TEXT..=SYNC_REFRESH | ITEM..=NEWER => self.transfer(id),
             201..=208 => self.device_tool(id),
@@ -1199,6 +1225,14 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
             }
         }
         WM_SIZE if a as u32 == SIZE_RESTORED && app.page.get() == STUDIO => app.start_stats(),
+        input::MICROPHONE_USED
+            if app.hooks.borrow().is_some()
+                && !app.paused.get()
+                && !app.insights.suspending.get()
+                && !app.insights.ending_session.get() =>
+        {
+            app.microphone_check()
+        }
         input::GUIDE_VISIBILITY => {
             if a == 1
                 && app.hooks.borrow().is_some()
@@ -1284,17 +1318,18 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         }
         special::STATUS => {
             if app.service.borrow().as_ref().is_some_and(|s| s.owns(a)) {
-                let ready = app
+                let online = app
                     .service
                     .borrow()
                     .as_ref()
-                    .is_some_and(|s| tray::ready(&app.saved.borrow().special, s.online()));
-                if ready
+                    .map(|s| s.online())
+                    .unwrap_or_default();
+                if online.contains(&true)
                     && !app.paused.get()
                     && !app.insights.suspending.get()
                     && !app.writing.get()
                 {
-                    app.recheck_levels();
+                    app.recheck_levels(online);
                 }
                 app.update_tip();
                 app.invalidate();
@@ -1443,10 +1478,10 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, a: usize, b: isize) -> isiz
         }
         TRANSFER_DONE => app.transfer_done(),
         WM_APP_BATTERY => {
+            app.link.set(battery::Link::from_message(b));
             app.finish_read(
                 [a as u8, (a >> 8) as u8].map(|v| if v <= 100 { Some(v) } else { None }),
             );
-            app.cached.set(b != 0);
             app.invalidate();
         }
         WM_CLOSE => app.close(false),
@@ -1601,6 +1636,7 @@ unsafe fn make(
     let app = Rc::new(App {
         last_recheck: Default::default(),
         journal: Default::default(),
+        review: Default::default(),
         stats: Default::default(),
         guide: Default::default(),
         insights: Default::default(),
@@ -1611,6 +1647,7 @@ unsafe fn make(
         active_name: Default::default(),
         hardware: Default::default(),
         queued: Cell::new(false),
+        recheck_when_done: Cell::new(false),
         resume_pending: Cell::new(false),
         options_available: Cell::new(false),
         writing: Cell::new(false),
@@ -1637,6 +1674,8 @@ unsafe fn make(
         wheel: Cell::new(0),
         custom: Cell::new(false),
         query: RefCell::new(String::new()),
+        #[cfg(test)]
+        clipped: RefCell::new(Vec::new()),
         targets: RefCell::new(Vec::new()),
         hover: Cell::new(0),
         pressed: Cell::new(0),
@@ -1644,7 +1683,11 @@ unsafe fn make(
         pending: Cell::new(None),
         batteries: Cell::new([None, None]),
         battery_time: Cell::new(None),
-        cached: Cell::new(false),
+        link: Cell::new(if device.receiver_present {
+            battery::Link::Detected
+        } else {
+            battery::Link::Unavailable
+        }),
         reading: Cell::new(false),
         start_ok: Cell::new(true),
         icon,
@@ -1897,6 +1940,107 @@ mod tests {
     }
 
     #[test]
+    fn every_page_keeps_its_controls_after_a_scale_change() {
+        unsafe {
+            let app = make(PathBuf::new(), devices::detect(), Config::default(), None).unwrap();
+            app.link.set(battery::Link::Detected);
+            app.batteries.set([Some(80), Some(70)]);
+            let pages = [
+                HOME,
+                MOUSE,
+                KEYS,
+                GESTURES,
+                POINTING,
+                DEVICE,
+                KEYINFO,
+                SETTINGS,
+                SPECIAL_KEYS,
+                M_HW,
+                K_HW,
+                M_SWITCH,
+                K_SWITCH,
+                PRESENT,
+                SHARING,
+                TOOLS,
+                INSIGHTS,
+                ALERTS,
+                STUDIO,
+                PRESSES,
+            ];
+            let mut baseline = Vec::new();
+            for dpi in [96, 120, 144, 168, 192, 96] {
+                app.dpi.set(dpi);
+                app.layout();
+                let screen = GetDC(app.h);
+                let dc = CreateCompatibleDC(screen);
+                let (w, h) = (app.px(W), app.px(H));
+                let surface = CreateCompatibleBitmap(screen, w, h);
+                ReleaseDC(app.h, screen);
+                assert!(!dc.is_null() && !surface.is_null());
+                let old = SelectObject(dc, surface);
+                let mut inventory = Vec::new();
+                for page in pages {
+                    app.page(page);
+                    app.targets.borrow_mut().clear();
+                    app.paint(dc);
+                    let targets = app.targets.borrow();
+                    assert!(!targets.is_empty());
+                    for &(id, rect) in targets.iter() {
+                        let label = || format!("page {page}, action {id}, DPI {dpi}");
+                        assert!(
+                            rect.left >= 0
+                                && rect.top >= 0
+                                && rect.right <= w
+                                && rect.bottom <= h
+                                && rect.left < rect.right
+                                && rect.top < rect.bottom,
+                            "Outside the window on {}",
+                            label()
+                        );
+                        let middle =
+                            app.hit((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+                        assert_eq!(middle, id, "Covered control on {}", label());
+                        inventory.push((page, id));
+                    }
+                }
+                for page in [MOUSE, KEYS, GESTURES, SPECIAL_KEYS, PRESSES] {
+                    app.page(page);
+                    app.drawer(Some(0));
+                    let candidates = app.candidates();
+                    for i in (0..candidates.len()).step_by(8) {
+                        app.wheel.set(i);
+                        app.paint(dc);
+                        for action in candidates.iter().skip(i).take(8) {
+                            let id = SELECT + *action as u32;
+                            let targets = app.targets.borrow();
+                            let (_, rect) = targets.iter().find(|t| t.0 == id).unwrap();
+                            let middle =
+                                app.hit((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+                            assert_eq!(middle, id, "Covered picker action at DPI {dpi}");
+                        }
+                    }
+                    app.drawer(None);
+                }
+                assert!(
+                    app.clipped.borrow().is_empty(),
+                    "Labels at DPI {dpi}: {:?}",
+                    app.clipped.borrow()
+                );
+                if baseline.is_empty() {
+                    baseline = inventory;
+                } else {
+                    assert_eq!(inventory, baseline, "Control list changed at DPI {dpi}");
+                }
+                SelectObject(dc, old);
+                DeleteObject(surface);
+                DeleteDC(dc);
+            }
+            app.close(true);
+            INSTANCE.with(|s| s.take());
+        }
+    }
+
+    #[test]
     fn receiver_queries_follow_the_page() {
         use features::Poll;
         for p in [
@@ -1950,6 +2094,104 @@ mod tests {
         }
     }
 
+    #[test]
+    fn busy_receiver_preserves_verified_values_without_replaying_alerts() {
+        unsafe {
+            let cfg = Config {
+                tray_battery: true,
+                ..Default::default()
+            };
+            let app = make(PathBuf::new(), devices::detect(), cfg, None).unwrap();
+            app.reading.set(true);
+            app.recheck_levels([true, false]);
+            assert!(app.recheck_when_done.get());
+            assert!(!app.queued.get());
+            app.finish_read([Some(60), None]);
+            assert!(!app.recheck_when_done.get() && !app.reading.get());
+            assert_eq!(app.last_recheck.get(), [None, None]);
+            assert_eq!(app.live_levels(), [Some(60), None]);
+            assert_eq!(app.link.get(), battery::Link::Detected);
+            app.battery_time.set(Some(SYSTEMTIME {
+                wDay: 10,
+                wHour: 9,
+                ..Default::default()
+            }));
+            SendMessageW(app.h, WM_APP_BATTERY, 0xffff, battery::Link::Busy as isize);
+            assert_eq!(app.batteries.get(), [Some(60), None]);
+            assert_eq!(app.live_levels(), [None; 2]);
+            assert_eq!(app.battery_time.get().unwrap().wHour, 9);
+            assert_eq!(app.link.get(), battery::Link::Busy);
+            assert!(app.tray_badge(&mut NOTIFYICONDATAW::default()).is_null());
+            SendMessageW(
+                app.h,
+                WM_APP_BATTERY,
+                0xffff,
+                battery::Link::Unavailable as isize,
+            );
+            assert_eq!(app.batteries.get(), [None, None]);
+            app.close(true);
+            INSTANCE.with(|s| s.take());
+        }
+    }
+    #[test]
+    fn accepting_synced_profiles_restores_the_current_draft_on_undo() {
+        unsafe {
+            let original = Config::default();
+            let app = make(PathBuf::new(), devices::detect(), original.clone(), None).unwrap();
+            app.page(STUDIO);
+            app.command(TRAY_BATTERY, 0);
+            let draft = app.edit.borrow().clone();
+            let mut imported = Config::default();
+            imported.profiles[0].buttons[0] = Binding::preset(5);
+            app.accept_profile(imported.clone());
+            app.accept_profile(imported);
+            assert!(app.can_undo() && app.edit.borrow().tray_battery);
+            app.command(UNDO_EDIT, 0);
+            assert_eq!(*app.edit.borrow(), draft);
+            app.command(UNDO_EDIT, 0);
+            assert_eq!(*app.edit.borrow(), original);
+            assert!(!app.can_undo());
+            app.close(true);
+            INSTANCE.with(|s| s.take());
+        }
+    }
+    #[test]
+    fn regression_clean_save_preserves_previous_version_and_status() {
+        unsafe {
+            let path = std::env::temp_dir().join(format!(
+                "SideKey-clean-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let cfg = Config::default();
+            let first = crate::model::save(&path, &None, &cfg).unwrap();
+            let app = make(path.clone(), devices::detect(), cfg, Some(first.clone())).unwrap();
+            app.page(STUDIO);
+            app.edit.borrow_mut().tray_battery = true;
+            assert!(app.commit());
+            let current = fs::read(&path).unwrap();
+            let backup = path.with_extension("bak");
+            assert_eq!(fs::read(&backup).unwrap(), first);
+            app.command(SAVE, 0);
+            let preserved =
+                fs::read(&backup).unwrap() == first && fs::read(&path).unwrap() == current;
+            app.command(TRAY_BATTERY, 0);
+            let fresh = app.dirty() && app.status.get() != "Saved";
+            app.command(REVERT, 0);
+            app.close(true);
+            INSTANCE.with(|s| s.take());
+            fs::remove_file(path).unwrap();
+            fs::remove_file(backup).unwrap();
+            assert!(preserved, "saving without changes replaced the backup");
+            assert!(
+                fresh,
+                "a new edit should clear the previous save confirmation"
+            );
+        }
+    }
     #[test]
     fn preferences_can_save_during_a_read_without_restarting_input() {
         unsafe {
@@ -2018,11 +2260,25 @@ mod tests {
                 );
             }
             if std::env::var_os("SIDEKEY_LIVE_VIEW").is_none() {
+                app.link.set(battery::Link::Detected);
                 app.batteries.set([Some(80), Some(70)]);
                 render(&app, "example.bmp");
                 let original = app.edit.borrow().clone();
                 app.command(STUDIO, 0);
                 render(&app, "studio.bmp");
+                // A conflict must be reviewable even on a narrow display.
+                {
+                    let mut cfg = app.edit.borrow_mut();
+                    cfg.keyboard[15] = Binding::preset(5);
+                    cfg.profiles[0].buttons[0] = Binding::preset(33);
+                }
+                app.review_draft();
+                app.sample_stats();
+                render(&app, "studio-conflict.bmp");
+                assert!(app.targets.borrow().iter().any(|t| t.0 == REVIEW_CONFLICT));
+                assert!(app.review.borrow().as_ref().unwrap().contains("Mute"));
+                app.command(REVERT, 0);
+                assert!(app.review.borrow().is_none());
                 app.command(TRAY_BATTERY, 0);
                 assert!(app.edit.borrow().tray_battery);
                 app.command(UNDO_EDIT, 0);
@@ -2048,6 +2304,18 @@ mod tests {
                 assert_eq!(*app.edit.borrow(), original);
                 app.command(HOME, 0);
                 app.batteries.set([None, None]);
+                app.battery_time.set(Some(SYSTEMTIME {
+                    wDay: 19,
+                    wMonth: 12,
+                    wHour: 14,
+                    wMinute: 9,
+                    ..Default::default()
+                }));
+                app.link.set(battery::Link::Busy);
+                render(&app, "busy.bmp");
+                app.link.set(battery::Link::Unavailable);
+                render(&app, "unavailable.bmp");
+                app.battery_time.set(None);
             }
             render(&app, "home.bmp");
             app.command(SHARING, 0);

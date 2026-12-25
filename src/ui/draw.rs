@@ -61,6 +61,24 @@ impl Canvas<'_> {
         let prev = SelectObject(self.dc, self.app.fonts.get()[f]);
         SetTextColor(self.dc, c);
         SetBkMode(self.dc, TRANSPARENT as i32);
+        #[cfg(test)]
+        {
+            let mut needed = RECT::default();
+            DrawTextW(
+                self.dc,
+                wide(s).as_ptr(),
+                -1,
+                &mut needed,
+                DT_NOPREFIX | DT_SINGLELINE | DT_CALCRECT,
+            );
+            let excess = needed.right - (r.right - r.left);
+            if excess > 0 || needed.bottom > r.bottom - r.top + 1 {
+                self.app.clipped.borrow_mut().push(format!(
+                    "Page {}, label {s:?}, {excess} extra pixels",
+                    self.app.page.get()
+                ));
+            }
+        }
         DrawTextW(
             self.dc,
             wide(s).as_ptr(),
@@ -923,7 +941,10 @@ impl Canvas<'_> {
             );
             self.fill(r(45, 172, 280, 1), MID);
             self.text("THIS PC", 4, MINT, r(45, 184, 278, 22), DT_LEFT);
-            for (i, detail) in a.device.detail.split(" • ").take(2).enumerate() {
+            for (i, detail) in [a.link.get().title(), a.tray_state()]
+                .into_iter()
+                .enumerate()
+            {
                 self.text(
                     detail,
                     1,
@@ -997,7 +1018,7 @@ impl Canvas<'_> {
             self.fill(r(382, 412, 586, 1), MID);
             self.btn(MIGRATE, "Import Options+ mappings", r(382, 429, 226, 36), 2);
             self.text(
-                "Review before saving.",
+                a.device.import_hint,
                 0,
                 FAINT,
                 r(628, 429, 325, 36),

@@ -2,17 +2,31 @@
 use super::*;
 
 impl Runtime {
-    pub(super) unsafe fn queue(&mut self, decision: Decision, target: usize) -> bool {
+    pub(super) unsafe fn queue(
+        &mut self,
+        decision: Decision,
+        target: usize,
+        guard: Option<PressGuard>,
+    ) -> bool {
         if self.pending.len() >= 64 || PostThreadMessageW(GetCurrentThreadId(), DISPATCH, 0, 0) == 0
         {
             return false;
         }
-        self.pending.push_back((decision, target, GetTickCount()));
-        self.native |= matches!(decision, Decision::Click(..));
+        self.pending
+            .push_back((decision, target, GetTickCount(), guard));
+        self.tracking |= guard.is_some() || matches!(decision, Decision::Click(..));
         true
     }
 
     pub(super) fn sync_timer(&mut self) {
+        if !self.router.timed() {
+            self.focus = None;
+        } else if self.focus.is_none() {
+            self.focus = focused_control(self.target);
+            if self.focus.is_none() {
+                self.router.cancel();
+            }
+        }
         self.pending_changed();
         unsafe {
             // No timer or polling for the default map or between presses.
@@ -21,6 +35,8 @@ impl Runtime {
                     self.timer = SetTimer(null_mut(), 0, 25, None);
                     if self.timer == 0 {
                         self.router.cancel();
+                        self.focus = None;
+                        self.pending_changed();
                         PostMessageW(self.window as HWND, FAILED, 0, 0);
                     }
                 }
@@ -65,13 +81,20 @@ pub(super) unsafe fn tick(id: usize) {
         } else {
             0
         };
+        rt.verify_focus(focused_control(target));
         for (i, vk) in [VK_XBUTTON1, VK_XBUTTON2, VK_MBUTTON]
             .into_iter()
             .enumerate()
         {
             let down = GetAsyncKeyState(vk as i32) < 0;
             let action = rt.router.tick(i, now, (pos.x, pos.y), target, down);
-            if action != Decision::Consume && !rt.queue(action, target) {
+            if action != Decision::Consume
+                && !rt.queue(
+                    action,
+                    target,
+                    rt.focus.map(|focus| PressGuard { button: i, focus }),
+                )
+            {
                 PostMessageW(rt.window as HWND, FAILED, 0, 0);
             }
         }
@@ -114,6 +137,33 @@ fn wheel(mut delta: i32) -> impl Iterator<Item = INPUT> {
     })
 }
 
+// Preserve every horizontal wheel detent. Ask the existing UI thread for a
+// single status reading after the last successful microphone shortcut.
+fn send_chords(
+    binding: Binding,
+    count: u32,
+    mut current: impl FnMut() -> bool,
+    mut send: impl FnMut(Binding) -> bool,
+    notify: impl FnOnce(),
+) -> bool {
+    let mut sent = false;
+    let mut ok = true;
+    for _ in 0..count {
+        if !current() {
+            break;
+        }
+        if !send(binding) {
+            ok = false;
+            break;
+        }
+        sent = true;
+    }
+    if sent && binding.action == MICROPHONE {
+        notify();
+    }
+    ok
+}
+
 pub(super) unsafe fn deliver(
     window: HWND,
     decision: Decision,
@@ -135,15 +185,15 @@ pub(super) unsafe fn deliver(
         if binding.ui_action() {
             return PostMessageW(window, UI_ACTION, binding.action as usize, target as isize) != 0;
         }
-        for _ in 0..count {
-            if !current() {
-                break;
-            }
-            if !emit(binding, target) {
-                return false;
-            }
-        }
-        return true;
+        return send_chords(
+            binding,
+            count,
+            current,
+            |b| emit(b, target),
+            || {
+                PostMessageW(window, MICROPHONE_USED, 0, 0);
+            },
+        );
     }
     // Native click fallback and vertical scrolling require the original app
     // to be both active and under the pointer, including after any tap delay.
@@ -180,6 +230,56 @@ pub(super) unsafe fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn microphone_shortcut_still_emits_the_chord_and_requests_an_indicator() {
+        let b = Binding::preset(MICROPHONE);
+        assert!(!b.ui_action());
+        assert_eq!(b.chord().unwrap(), [VK_LWIN, VK_MENU, VK_K]);
+        let mut buttons = Buttons::default();
+        buttons[4] = b;
+        for steps in 1..=3 {
+            let mut sent = 0;
+            let mut requests = 0;
+            let Decision::Send(key, count) =
+                Router::default().event(Event::Wheel(steps * 120), &buttons, (0, 0), 2, 0)
+            else {
+                panic!("expected a shortcut")
+            };
+            send_chords(
+                key,
+                count,
+                || true,
+                |k| {
+                    assert_eq!(k, b);
+                    sent += 1;
+                    true
+                },
+                || requests += 1,
+            );
+            assert_eq!((sent, requests), (steps, 1));
+        }
+        assert!(!send_chords(
+            b,
+            1,
+            || true,
+            |_| false,
+            || panic!("failed shortcut")
+        ));
+        assert!(send_chords(
+            b,
+            1,
+            || false,
+            |_| panic!("stale focus"),
+            || panic!("no shortcut sent")
+        ));
+        send_chords(
+            Binding::preset(5),
+            1,
+            || true,
+            |_| true,
+            || panic!("other shortcut"),
+        );
+    }
     #[test]
     fn native_clicks_are_balanced_and_wheel_frames_preserve_large_signed_deltas() {
         for i in 0..3 {

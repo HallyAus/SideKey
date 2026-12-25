@@ -1,4 +1,65 @@
 use super::*;
+use std::time::Instant;
+
+// Only a device whose own reading is missing can request a retry. If the
+// keyboard wakes a few seconds after the mouse it gets its own opportunity.
+fn recover_levels(
+    last: &mut [Option<Instant>; 2],
+    online: [bool; 2],
+    levels: [Option<u8>; 2],
+    now: Instant,
+) -> bool {
+    let mut due = false;
+    for i in 0..2 {
+        if online[i]
+            && levels[i].is_none()
+            && last[i].is_none_or(|t| now.saturating_duration_since(t).as_secs() >= 60)
+        {
+            last[i] = Some(now);
+            due = true;
+        }
+    }
+    due
+}
+
+#[cfg(test)]
+#[test]
+fn independent_recovery_checks_wait_for_evidence_and_coalesce() {
+    use std::time::Duration;
+    let now = Instant::now();
+    let mut last = [None, None];
+    assert!(!recover_levels(
+        &mut last,
+        [false, false],
+        [None, None],
+        now
+    ));
+    assert!(recover_levels(&mut last, [true, false], [None, None], now));
+    assert!(!recover_levels(&mut last, [true, false], [None, None], now));
+    let later = now + Duration::from_secs(3);
+    assert!(recover_levels(
+        &mut last,
+        [true, true],
+        [Some(55), None],
+        later
+    ));
+    assert!(!recover_levels(
+        &mut last,
+        [true, true],
+        [None, None],
+        later
+    ));
+    let due = now + Duration::from_secs(60);
+    assert!(!recover_levels(
+        &mut last,
+        [true, true],
+        [Some(55), Some(68)],
+        due
+    ));
+    assert!(recover_levels(&mut last, [true, true], [None, None], due));
+    assert!(!recover_levels(&mut last, [true, true], [None, None], due));
+}
+
 #[derive(Default)]
 pub(super) struct Devices {
     pub controls: [Vec<battery::Control>; 2],
@@ -172,30 +233,50 @@ impl App {
             _ => self.cancel_edge(),
         }
     }
+    // Cached percentages are display hints only. They must not suppress a
+    // retry when the receiver becomes available or appear on a live badge.
+    pub(super) fn live_levels(&self) -> [Option<u8>; 2] {
+        if self.link.get() == battery::Link::Detected {
+            self.batteries.get()
+        } else {
+            [None; 2]
+        }
+    }
     // One extra read on recovery when an earlier read missed a device.
     // A stream of status changes cannot make us continuously poll Bolt.
-    pub(super) unsafe fn recheck_levels(&self) {
+    pub(super) unsafe fn recheck_levels(&self, online: [bool; 2]) {
         let visible = IsWindowVisible(self.h) != 0 && IsIconic(self.h) == 0;
         let wants_read = {
             let cfg = self.saved.borrow();
             visible || cfg.battery_alerts() || cfg.battery_history || cfg.tray_battery
         };
         if !wants_read
-            || (!self.cached.get() && !self.batteries.get().contains(&None))
-            || self.battery_time.get().is_none() && !self.reading.get()
-            || self
-                .last_recheck
-                .get()
-                .is_some_and(|last| last.elapsed().as_secs() < 60)
+            || self.paused.get()
+            || self.insights.suspending.get()
+            || self.insights.ending_session.get()
         {
             return;
         }
-        self.last_recheck.set(Some(std::time::Instant::now()));
+        // Do not reserve another read on the basis of the *previous*
+        // sample. The current transaction may return that device's level.
         if self.reading.get() {
-            self.queued.set(true);
-        } else {
-            self.refresh_battery();
+            self.recheck_when_done.set(true);
+            return;
         }
+        if self.battery_time.get().is_none() && self.link.get() != battery::Link::Busy {
+            return;
+        }
+        let mut last = self.last_recheck.get();
+        if !recover_levels(
+            &mut last,
+            online,
+            self.live_levels(),
+            std::time::Instant::now(),
+        ) {
+            return;
+        }
+        self.last_recheck.set(last);
+        self.refresh_battery();
     }
     pub(super) unsafe fn refresh_battery(&self) {
         self.worker(Request::Poll)
@@ -244,7 +325,7 @@ impl App {
                     }
                     Request::Switch(devices, channel) => Some(switch(devices, channel)),
                 };
-                let levels = battery::read();
+                let (levels, link) = battery::reading();
                 if let Some((path, store)) = history {
                     let trends = crate::battery_history::record(&path, levels);
                     if let Ok(mut guard) = store.lock() {
@@ -277,12 +358,7 @@ impl App {
                         result,
                     }
                 }
-                PostMessageW(
-                    hwnd as HWND,
-                    WM_APP_BATTERY,
-                    m | (k << 8),
-                    battery::cached() as isize,
-                );
+                PostMessageW(hwnd as HWND, WM_APP_BATTERY, m | (k << 8), link as isize);
             });
         if result.is_err() {
             self.insights.show_battery.set(false);
@@ -296,15 +372,22 @@ impl App {
     pub(super) unsafe fn finish_read(&self, levels: [Option<u8>; 2]) {
         self.reading.set(false);
         self.writing.set(false);
-        self.batteries.set(levels);
+        if levels.iter().any(Option::is_some) {
+            self.link.set(battery::Link::Detected);
+        }
+        // Busy is not a new measurement. Preserve the prior reading and
+        // timestamp for display only. Notifications use the new sample.
+        if self.link.get() != battery::Link::Busy {
+            self.batteries.set(levels);
+            let mut checked = SYSTEMTIME::default();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut checked);
+            self.battery_time.set(Some(checked));
+        }
         if !self.paused.get() {
             if let Some(s) = self.service.borrow().as_ref() {
                 s.seen_devices(levels.map(|value| value.is_some()));
             }
         }
-        let mut checked = SYSTEMTIME::default();
-        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut checked);
-        self.battery_time.set(Some(checked));
         let mut low = self.low.get();
         let warnings = notices::low_changes(
             &mut low,
@@ -359,8 +442,17 @@ impl App {
                 .join("\n");
             self.notify(&text);
         }
+        let check_again = self.recheck_when_done.replace(false);
         if self.queued.replace(false) && !self.reading.get() {
             self.refresh_battery()
+        } else if check_again {
+            let online = self
+                .service
+                .borrow()
+                .as_ref()
+                .map(|s| s.online())
+                .unwrap_or_default();
+            self.recheck_levels(online);
         }
         if !self.reading.get() && self.resume_pending.replace(false) && self.paused.get() {
             self.paused.set(false);
@@ -545,7 +637,7 @@ impl App {
             49..=51 => spotlight::toggle(b.action),
             _ => input::emit(b, target as usize),
         };
-        if ok && b.action == 53 {
+        if ok && b.action == MICROPHONE {
             self.microphone_check();
         }
         if !ok {

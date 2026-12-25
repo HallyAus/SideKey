@@ -353,12 +353,8 @@ impl Canvas<'_> {
         } else if p == HOME {
             if a.reading.get() {
                 "Checking devices…"
-            } else if a.cached.get() {
-                "Last known levels"
-            } else if a.device.receiver_present {
-                "Bolt receiver detected"
             } else {
-                "Device profiles"
+                a.link.get().title()
             }
         } else {
             a.tray_state()
@@ -378,7 +374,11 @@ impl Canvas<'_> {
         } else {
             String::new()
         };
-        let ink = if dirty || a.paused.get() || message.starts_with("Waiting") {
+        let ink = if dirty
+            || a.paused.get()
+            || message.starts_with("Waiting")
+            || (p == HOME && a.link.get() != battery::Link::Detected && !a.reading.get())
+        {
             AMBER
         } else {
             MINT
@@ -414,7 +414,33 @@ impl Canvas<'_> {
             let active = name
                 .as_deref()
                 .or_else(|| (a.saved.borrow().profiles.len() == 1).then_some("All apps"));
-            if let Some(active) = active.filter(|_| !a.paused.get()) {
+            let advice = if !a.reading.get() && !a.paused.get() {
+                match a.link.get() {
+                    battery::Link::Busy => {
+                        Some("A device check is in progress. Try Refresh shortly.")
+                    }
+                    battery::Link::Unavailable => {
+                        Some("Check the Bolt connection, then select Refresh.")
+                    }
+                    battery::Link::Detected => match a.tray_state() {
+                        "Waiting for devices" => {
+                            Some("Wake the mouse and keyboard, then select Refresh.")
+                        }
+                        "Waiting for mouse" => Some("Move the mouse, then select Refresh."),
+                        "Waiting for keyboard" => {
+                            Some("Tap Shift on the keyboard, then select Refresh.")
+                        }
+                        _ => None,
+                    },
+                }
+            } else {
+                None
+            };
+            if let Some(tip) = advice {
+                self.text(tip, 0, AMBER, r(464, 513, 524, 34), DT_RIGHT);
+            } else if let Some(active) =
+                active.filter(|_| !a.paused.get() && a.tray_state() != "No active shortcuts")
+            {
                 self.text(
                     &format!("Active profile    {active}"),
                     0,
